@@ -107,8 +107,7 @@ transfer that times out (a register command, a read's request).  An abort
 that itself fails after a timeout is logged, and the timeout is what is
 raised.  Any other USB error (the adapter unplugged, a stalled endpoint)
 is raised as pyusb's usb.core.USBError.
-Every wait is bounded: a timeout that is not a finite positive number is
-refused.
+A timeout is a whole number of ms, above 0, which to libusb is none.
 
 Letting go of the bus.  An instrument left addressed to talk takes ATN
 going false as its turn to talk, and the adapter lets go of ATN when its
@@ -246,8 +245,6 @@ REENUMERATION_POLL_S = 0.1
 DEFAULT_ADDRESS = 21
 # The highest primary address; 31 is unlisten and untalk.
 MAX_ADDRESS = 30
-# A resource's timeout until it is set, ms; pyvisa's.
-DEFAULT_TIMEOUT_MS = 2000.0
 # The most bytes asked of the adapter in one read of a message.
 READ_CHUNK = 16384
 # A bulk-in transfer for a read's reply is a whole number of these: a
@@ -889,12 +886,6 @@ def ready_adapters(
     return [_with_firmware(bus, found, firmware) for found in find_adapters(bus)]
 
 
-def checked_address(address: int) -> int:
-    if not 0 <= address <= MAX_ADDRESS:
-        raise ValueError(f"primary address {address} is not in 0 to {MAX_ADDRESS}")
-    return address
-
-
 def _timeout() -> pyvisa.errors.VisaIOError:
     """What a pyvisa resource raises for a timeout."""
     return pyvisa.errors.VisaIOError(StatusCode.error_timeout)
@@ -907,13 +898,6 @@ def timeouts_as_visa() -> Iterator[None]:
         yield
     except usb.core.USBTimeoutError as error:
         raise _timeout() from error
-
-
-def whole_ms(timeout_ms: float) -> int:
-    """A timeout for a USB transfer, where 0 would be no timeout."""
-    if not math.isfinite(timeout_ms) or timeout_ms <= 0:
-        raise ValueError(f"timeout {timeout_ms!r} ms: not a finite positive number")
-    return math.ceil(timeout_ms)
 
 
 def _reply_size(count: int) -> int:
