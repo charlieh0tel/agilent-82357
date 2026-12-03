@@ -75,7 +75,7 @@ def _load_firmware(args: argparse.Namespace) -> int:
             " directory of both files, or no file"
         )
     paths = {adapter.path for adapter in bare}
-    for adapter in ready_adapters(args.file):
+    for adapter in ready_adapters(firmware=args.file):
         if adapter.path in paths:
             print(adapter)
     return 0

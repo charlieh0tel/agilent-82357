@@ -157,14 +157,14 @@ def started(
 def read_message(link: Link) -> bytes:
     """Address the instrument to talk and read to EOI."""
     link.talk(ADDRESS, timeout_s=TIMEOUT_S)
-    data, ended = link.receive(READ_CHUNK, None, timeout_s=TIMEOUT_S)
+    data, ended = link.receive(READ_CHUNK, end_character=None, timeout_s=TIMEOUT_S)
     assert ended & ENDED_BY_EOI
     return data
 
 
 def one_ready(firmware: Path | None, *, bus: FakeBus) -> FoundAdapter:
     """The bus's one adapter, with firmware."""
-    (found,) = ready_adapters(firmware, bus=bus)
+    (found,) = ready_adapters(firmware=firmware, bus=bus)
     return found
 
 
@@ -202,7 +202,7 @@ def test_parse_intel_hex_refuses(text: str, message: str) -> None:
 @pytest.mark.parametrize("model", MODELS)
 def test_find_adapters(model: Model) -> None:
     for ready, state in ((False, State.BARE), (True, State.READY)):
-        (found,) = find_adapters(FakeBus(model, ready=ready))
+        (found,) = find_adapters(bus=FakeBus(model, ready=ready))
         assert (found.model, found.state) == (model, state)
         serial = f" serial {FIRST_SERIAL}," if ready else ""
         assert found.serial == (FIRST_SERIAL if ready else None)
@@ -215,7 +215,7 @@ def test_find_adapters(model: Model) -> None:
 def test_an_adapter_with_no_ports_and_no_serial_says_so() -> None:
     bus = FakeBus(MODEL_A, serial=None)
     bus.adapter.port_numbers = None
-    (found,) = find_adapters(bus)
+    (found,) = find_adapters(bus=bus)
     assert (found.serial, found.path, found.named) == (None, (USB_BUS,), False)
     assert str(found) == (
         f"82357A, ready, serial not read, USB bus 1 address {FIRST_ADDRESS}"
@@ -223,13 +223,13 @@ def test_an_adapter_with_no_ports_and_no_serial_says_so() -> None:
 
 
 def test_the_firmware_s_placeholder_is_no_serial_of_an_adapter_s_own() -> None:
-    (found,) = find_adapters(FakeBus(MODEL_B, serial=PLACEHOLDER_SERIAL))
+    (found,) = find_adapters(bus=FakeBus(MODEL_B, serial=PLACEHOLDER_SERIAL))
     assert (found.serial, found.named) == ("US12345678", False)
     assert str(found) == (
         "82357B, ready, serial US12345678 (the firmware's placeholder),"
         f" USB bus 1 port 1 address {FIRST_ADDRESS}"
     )
-    (bare,) = find_adapters(FakeBus(MODEL_B, ready=False))
+    (bare,) = find_adapters(bus=FakeBus(MODEL_B, ready=False))
     assert not bare.named
 
 
@@ -311,12 +311,12 @@ def test_find_adapters_reads_the_serial_of_each_with_firmware() -> None:
     bus = FakeBus(MODEL_B, serial="MY2")
     bus.add(MODEL_B, serial="MY1", ready=False)
     bus.add(MODEL_A, serial="MY0")
-    assert [(a.model, a.state, a.serial, a.path) for a in find_adapters(bus)] == [
+    assert [(a.model, a.state, a.serial, a.path) for a in find_adapters(bus=bus)] == [
         (MODEL_B, State.READY, "MY2", (USB_BUS, 1)),
         (MODEL_B, State.BARE, None, (USB_BUS, 2)),
         (MODEL_A, State.READY, "MY0", (USB_BUS, 3)),
     ]
-    assert [a.serial for a in find_adapters(bus, MODEL_A)] == ["MY0"]
+    assert [a.serial for a in find_adapters(bus=bus, model=MODEL_A)] == ["MY0"]
 
 
 @pytest.mark.parametrize("ports_known", [True, False])
@@ -329,7 +329,7 @@ def test_ready_adapters_uploads_to_each_without_firmware(
     if not ports_known:
         for port in bus.ports:
             port.port_numbers = port.adapter.port_numbers = None
-    found = ready_adapters(firmware, bus=bus)
+    found = ready_adapters(firmware=firmware, bus=bus)
     assert [(a.model, a.state, a.serial) for a in found] == [
         (MODEL_B, State.READY, "MY2"),
         (MODEL_A, State.READY, "MY3"),
@@ -345,7 +345,7 @@ def test_ready_adapters_uploads_to_each_without_firmware(
 def test_find_adapters_skips_other_products() -> None:
     bus = FakeBus(MODEL_A)
     bus.adapter.idProduct = 0x17B2
-    assert find_adapters(bus) == []
+    assert find_adapters(bus=bus) == []
 
 
 def test_firmware_path(
@@ -353,8 +353,8 @@ def test_firmware_path(
 ) -> None:
     named = tmp_path / MODEL_B.firmware_name
     named.write_text(FIRMWARE)
-    assert firmware_path(MODEL_B, firmware) == firmware
-    assert firmware_path(MODEL_B, tmp_path) == named
+    assert firmware_path(MODEL_B, firmware=firmware) == firmware
+    assert firmware_path(MODEL_B, firmware=tmp_path) == named
     monkeypatch.setenv(FIRMWARE_VARIABLE, str(tmp_path))
     assert firmware_path(MODEL_B) == named
     monkeypatch.delenv(FIRMWARE_VARIABLE)
@@ -440,7 +440,7 @@ def test_an_upload_waits_for_its_own_adapter(firmware: Path) -> None:
     other = FakeAdapter(MODEL_B, ready=True, address=99)
     alone = bus.devices
     bus.devices = lambda: [other, *alone()]  # type: ignore[method-assign]
-    found = ready_adapters(firmware, bus=bus)
+    found = ready_adapters(firmware=firmware, bus=bus)
     assert [(a.model, a.state, a.device) for a in found] == [
         (MODEL_B, State.READY, other),
         (MODEL_A, State.READY, bus.adapter),
@@ -894,6 +894,6 @@ def test_the_firmware_the_package_comes_with_parses_and_fits_its_model(
 ) -> None:
     monkeypatch.delenv(FIRMWARE_VARIABLE, raising=False)
     # Raises for a record beyond the model's RAM.
-    records = adapter_module.firmware_records(model, None)
+    records = adapter_module.firmware_records(model, firmware=None)
     assert sum(len(record.data) for record in records) > 1000
     assert max(r.address + len(r.data) for r in records) <= model.ram_end

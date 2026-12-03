@@ -482,7 +482,7 @@ class _Session:
         while True:
             data, ended = link.receive(
                 min(size - len(taken), READ_CHUNK),
-                end_character,
+                end_character=end_character,
                 timeout_s=self.timeout_s,
             )
             taken += data

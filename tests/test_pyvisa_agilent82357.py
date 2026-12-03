@@ -853,7 +853,7 @@ def test_adapters_alike_in_serial_number_are_numbered_by_port(usb: FakeBus) -> N
     usb.add(MODEL_B, serial=None)
     usb.add(MODEL_A, serial="MY2")
     usb.add(MODEL_B, serial=None)
-    found = find_adapters(usb)
+    found = find_adapters(bus=usb)
     assert [found.index(a) for a in board_order(reversed(found))] == [0, 2, 1, 3]
 
 
@@ -954,7 +954,7 @@ def test_adapters_with_no_serial_of_their_own_are_numbered_last_by_port(
     placeholder = usb.add(MODEL_B, serial=PLACEHOLDER_SERIAL)
     unread = usb.add(MODEL_A, serial=None)
     later = usb.add(MODEL_A, serial="ZZ9")
-    found = find_adapters(usb)
+    found = find_adapters(bus=usb)
     assert [a.named for a in found] == [True, False, False, True]
     assert [a.device for a in board_order(reversed(found))] == [
         usb.adapter,
@@ -989,7 +989,7 @@ def test_adapters_without_firmware_are_uploaded_to_before_they_are_numbered(
     monkeypatch.setattr(highlevel, "LibusbBus", lambda: usb)
     usb.add(MODEL_A, serial="MY3")
     last = usb.add(MODEL_B, serial="MY1", ready=False)
-    assert [a.state for a in find_adapters(usb)].count(State.BARE) == 2
+    assert [a.state for a in find_adapters(bus=usb)].count(State.BARE) == 2
     with manager() as rm:
         rm.open_resource("GPIB2::INTFC")
         # Both took the package's own firmware, twice, as an 82357B does.

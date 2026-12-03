@@ -679,7 +679,7 @@ def _scan(bus: UsbBus, model: Model | None = None) -> list[FoundAdapter]:
 
 
 def find_adapters(
-    bus: UsbBus | None = None, model: Model | None = None
+    *, bus: UsbBus | None = None, model: Model | None = None
 ) -> list[FoundAdapter]:
     """Every adapter on the bus, with or without firmware; of `model`
     alone if given.  The serial number of each that has firmware is
@@ -742,7 +742,7 @@ def _bundled_firmware() -> Traversable:
     return files(__package__) / _BUNDLED_FIRMWARE
 
 
-def firmware_path(model: Model, firmware: Path | None = None) -> Traversable:
+def firmware_path(model: Model, *, firmware: Path | None = None) -> Traversable:
     """The model's firmware file: `firmware`, else what FIRMWARE_VARIABLE
     names, else the one the package comes with, else the first in
     FIRMWARE_DIRS.  A directory stands for the file of linux-gpib's name
@@ -765,8 +765,8 @@ def firmware_path(model: Model, firmware: Path | None = None) -> Traversable:
     )
 
 
-def firmware_records(model: Model, firmware: Path | None) -> list[HexRecord]:
-    path = firmware_path(model, firmware)
+def firmware_records(model: Model, *, firmware: Path | None) -> list[HexRecord]:
+    path = firmware_path(model, firmware=firmware)
     try:
         records = parse_intel_hex(path.read_text(encoding="ascii"))
     except ValueError as error:
@@ -838,7 +838,7 @@ def _with_firmware(
     if found.state is State.READY:
         return found
     model = found.model
-    records = firmware_records(model, firmware)
+    records = firmware_records(model, firmware=firmware)
     for _ in range(model.uploads):
         logger.info("%s: uploading firmware", found)
         before = _addresses(bus)
@@ -851,13 +851,13 @@ def _with_firmware(
 
 
 def ready_adapters(
-    firmware: Path | None = None, *, bus: UsbBus | None = None
+    *, firmware: Path | None = None, bus: UsbBus | None = None
 ) -> list[FoundAdapter]:
     """Every adapter on the bus, each with its firmware and so its serial
     number: uploaded, one adapter at a time, to each that has none.  The
     file is firmware_path()'s.  Raises as an upload does."""
     bus = bus or LibusbBus()
-    return [_with_firmware(bus, found, firmware) for found in find_adapters(bus)]
+    return [_with_firmware(bus, found, firmware) for found in find_adapters(bus=bus)]
 
 
 def _timeout() -> pyvisa.errors.VisaIOError:
@@ -1125,7 +1125,7 @@ class Link:
             timeout_s=timeout_s,
         )
         try:
-            data, ended = self.receive(1, None, timeout_s=timeout_s)
+            data, ended = self.receive(1, end_character=None, timeout_s=timeout_s)
         finally:
             self.command(bytes([SERIAL_POLL_DISABLE, UNTALK]), timeout_s=timeout_s)
         if len(data) != 1:
@@ -1142,7 +1142,7 @@ class Link:
         self._put(data, _WRITE_EOI if eoi else 0, _whole_ms(timeout_s))
 
     def receive(
-        self, count: int, end_character: int | None, *, timeout_s: float
+        self, count: int, *, end_character: int | None, timeout_s: float
     ) -> tuple[bytes, int]:
         """Up to `count` bytes from the addressed talker, until EOI or
         `end_character`, and what ended them (ENDED_BY_*).  A timeout
