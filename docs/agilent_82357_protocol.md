@@ -1,7 +1,7 @@
 # Agilent 82357A and 82357B: firmware, hardware model and USB protocol
 
 Source: static analysis of the two firmware images in
-`third_party/keysight/` (`82357a_fw.hex`, 6554 bytes; and
+`src/pyvisa_agilent82357/firmware/` (`82357a_fw.hex`, 6554 bytes; and
 `measat_releaseX1.8.hex`, 6908 bytes).  No adapter was used.
 
 Each fact carries where it is from and how sure it is:

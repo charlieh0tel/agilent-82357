@@ -39,9 +39,10 @@ USB IDs, vendor 0x0957:
 Firmware.  The adapter has none until it is uploaded, at every power-up.
 The files are linux-gpib's, from the firmware repository above:
 `82357a_fw.hex` (82357A) and `measat_releaseX1.8.hex` (82357B), Intel HEX.
-Copies are in third_party/keysight/ (third_party/NOTICE has their source
-and checksums); they are not installed with the package, so the file or
-its directory is given, or named by AGILENT_82357_FIRMWARE.  Both images
+Copies are package data, in firmware/ beside this module (its NOTICE has
+their source and checksums), and are what is uploaded unless a file or
+its directory is given or named by AGILENT_82357_FIRMWARE
+(firmware_path()).  Both images
 end below their model's RAM, and their code addresses the CPUCS given
 here: 0x7Fxx registers in the 82357A's, 0xE6xx in the 82357B's.  The
 upload is the EZ-USB download to
@@ -148,6 +149,8 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
+from importlib.resources import files
+from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -165,10 +168,12 @@ VENDOR_ID = 0x0957
 BULK_IN = 0x82
 # The adapter's one interface.
 INTERFACE = 0
-# Where the firmware file is looked for when no path is given: a file, or a
-# directory holding the files under linux-gpib's names.
+# Names the firmware file when no path is given: a file, or a directory
+# holding the files under linux-gpib's names.
 FIRMWARE_VARIABLE = "AGILENT_82357_FIRMWARE"
-# Where linux-gpib's udev rules look for the files.
+# The package's directory of the files it comes with.
+_BUNDLED_FIRMWARE = "firmware"
+# Where linux-gpib's udev rules look for the files; looked in last.
 FIRMWARE_DIRS = (
     Path("/usr/local/share/usb/agilent_82357a"),
     Path("/usr/share/usb/agilent_82357a"),
@@ -593,22 +598,29 @@ def parse_intel_hex(text: str) -> list[HexRecord]:
     return records
 
 
-def firmware_path(model: Model, firmware: Path | None = None) -> Path:
+def _bundled_firmware() -> Traversable:
+    """The directory of the firmware files the package comes with."""
+    return files(__package__) / _BUNDLED_FIRMWARE
+
+
+def firmware_path(model: Model, firmware: Path | None = None) -> Traversable:
     """The model's firmware file: `firmware`, else what FIRMWARE_VARIABLE
-    names, else the first in FIRMWARE_DIRS.  A directory stands for the
-    file of linux-gpib's name in it.  Raises FirmwareNotFound."""
+    names, else the one the package comes with, else the first in
+    FIRMWARE_DIRS.  A directory stands for the file of linux-gpib's name
+    in it.  Raises FirmwareNotFound."""
+    places: list[Traversable]
     if firmware is not None:
         places = [firmware]
     elif variable := os.environ.get(FIRMWARE_VARIABLE):
         places = [Path(variable)]
     else:
-        places = list(FIRMWARE_DIRS)
-    files = [p / model.firmware_name if p.is_dir() else p for p in places]
-    for file in files:
-        if file.is_file():
-            return file
+        places = [_bundled_firmware(), *FIRMWARE_DIRS]
+    candidates = [p / model.firmware_name if p.is_dir() else p for p in places]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
     raise FirmwareNotFound(
-        f"no {model.name} firmware at {', '.join(str(f) for f in files)}."
+        f"no {model.name} firmware at {', '.join(str(c) for c in candidates)}."
         f"  linux-gpib distributes it as {model.firmware_name} in"
         f" {FIRMWARE_SOURCE}; give its path or set {FIRMWARE_VARIABLE}"
     )

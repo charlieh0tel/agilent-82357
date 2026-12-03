@@ -61,6 +61,8 @@ from pyvisa_agilent82357.adapter import (
 # The instrument's primary address, and its resource.
 ADDRESS = 11
 RESOURCE = f"GPIB0::{ADDRESS}::INSTR"
+# Where the package's own firmware files are.
+BUNDLED = Path(adapter_module.__file__).parent / "firmware"
 # Two data records and the end, as a firmware file.
 FIRMWARE = ":03000000020B2FC1\n:0400100001020304E2\n:00000001FF\n"
 RECORDS = [HexRecord(0x0000, b"\x02\x0b\x2f"), HexRecord(0x0010, b"\x01\x02\x03\x04")]
@@ -185,12 +187,17 @@ def test_firmware_path(
     monkeypatch.setenv(FIRMWARE_VARIABLE, str(tmp_path))
     assert firmware_path(MODEL_B) == named
     monkeypatch.delenv(FIRMWARE_VARIABLE)
+    bundled = firmware_path(MODEL_B)
+    assert bundled.name == MODEL_B.firmware_name
+    assert bundled == BUNDLED / MODEL_B.firmware_name
+    monkeypatch.setattr(adapter_module, "_BUNDLED_FIRMWARE", "absent")
     monkeypatch.setattr(adapter_module, "FIRMWARE_DIRS", (tmp_path / "no", tmp_path))
     assert firmware_path(MODEL_B) == named
 
 
 def test_firmware_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(FIRMWARE_VARIABLE, raising=False)
+    monkeypatch.setattr(adapter_module, "_BUNDLED_FIRMWARE", "absent")
     monkeypatch.setattr(adapter_module, "FIRMWARE_DIRS", (tmp_path,))
     bus = FakeBus(MODEL_A, ready=False)
     with pytest.raises(FirmwareNotFound, match="82357a_fw.hex in https://github.com"):
@@ -797,6 +804,9 @@ def test_main_load_firmware(
     monkeypatch.setattr(adapter_module, "LibusbBus", lambda: bus)
     assert main(["load-firmware", str(tmp_path / "absent.hex")]) == 1
     assert "linux-gpib distributes it" in capsys.readouterr().err
+    monkeypatch.setenv(FIRMWARE_VARIABLE, str(tmp_path / "absent.hex"))
+    assert main(["load-firmware"]) == 1
+    assert "absent.hex" in capsys.readouterr().err
     assert main(["load-firmware", "--model", "82357A", str(firmware)]) == 1
     assert "no 82357A found" in capsys.readouterr().err
     assert main(["load-firmware", "--model", "82357B", str(firmware)]) == 0
@@ -835,9 +845,11 @@ def test_write_raw_sends_bytes_as_they_are_with_no_termination() -> None:
 
 
 @pytest.mark.parametrize("model", MODELS)
-def test_the_firmware_in_third_party_parses_and_fits_its_model(model: Model) -> None:
-    directory = Path(__file__).parent.parent / "third_party" / "keysight"
+def test_the_firmware_the_package_comes_with_parses_and_fits_its_model(
+    model: Model, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(FIRMWARE_VARIABLE, raising=False)
     # Raises for a record beyond the model's RAM.
-    records = adapter_module.firmware_records(model, directory)
+    records = adapter_module.firmware_records(model, None)
     assert sum(len(record.data) for record in records) > 1000
     assert max(r.address + len(r.data) for r in records) <= model.ram_end

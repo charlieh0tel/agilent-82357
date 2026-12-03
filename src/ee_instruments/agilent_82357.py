@@ -30,8 +30,6 @@ from pyvisa_agilent82357.adapter import (
     DEFAULT_TIMEOUT_MS,
     ENDED_BY_CHARACTER,
     ENDED_BY_EOI,
-    FIRMWARE_DIRS,
-    FIRMWARE_SOURCE,
     FIRMWARE_VARIABLE,
     MODELS,
     READ_CHUNK,
@@ -296,7 +294,11 @@ def main(argv: list[str] | None = None) -> int:
         "load-firmware", help="upload the firmware to an adapter that has none"
     )
     verb.add_argument(
-        "file", type=Path, help=f"Intel HEX file, or its directory; {FIRMWARE_SOURCE}"
+        "file",
+        type=Path,
+        nargs="?",
+        help="Intel HEX file, or its directory (default"
+        f" ${FIRMWARE_VARIABLE}, then the file the package comes with)",
     )
     _add_model(verb)
     verb.set_defaults(act=_load_firmware)
@@ -312,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         metavar="FILE",
         help=f"for an adapter without firmware (default ${FIRMWARE_VARIABLE},"
-        f" then {FIRMWARE_DIRS[0]})",
+        " then the file the package comes with)",
     )
     verb.add_argument(
         "--timeout", type=float, default=10.0, metavar="S", help="default 10"
