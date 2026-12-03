@@ -47,8 +47,9 @@ an error code, 0 for none.
 - 0x01 writes bus bytes: two address bytes (unused here), flags, the count
   as 32 bits, least significant byte first, then the bytes.  It has no
   bulk-in reply: completion is bit 1 of the first byte of an interrupt-in
-  packet, and vendor request 0x04 with wValue 0xB0 then answers 8 bytes,
-  the count written in bytes 2 to 5.
+  packet, and vendor request 0x04 with wValue 0xB0 then answers 6 bytes
+  (the firmware's count, docs/agilent_82357_protocol.md; _put asks for and
+  expects 8), the count written in bytes 2 to 5.
 - 0x03 reads bus bytes: two address bytes (unused), flags, the count as 32
   bits, the end character.  The reply is the bytes, then one byte of flags
   saying what ended the read (EOI 0x01, end character 0x08, abort 0x10,
