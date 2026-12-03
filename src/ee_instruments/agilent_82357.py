@@ -33,7 +33,6 @@ from pyvisa_agilent82357.adapter import (
     ENDED_BY_CHARACTER,
     ENDED_BY_EOI,
     FIRMWARE_VARIABLE,
-    MODELS,
     READ_CHUNK,
     SELECTED_DEVICE_CLEAR,
     AdapterError,
@@ -47,6 +46,7 @@ from pyvisa_agilent82357.adapter import (
     describe_ending,
     find_adapters,
     load_firmware,
+    ready_adapters,
     timeouts_as_visa,
     whole_ms,
 )
@@ -263,7 +263,25 @@ def _find(args: argparse.Namespace) -> int:
 
 
 def _load_firmware(args: argparse.Namespace) -> int:
-    print(load_firmware(args.file, model=args.model))
+    found = find_adapters()
+    bare = [adapter for adapter in found if adapter.state is State.BARE]
+    if not found:
+        print("no 82357A or 82357B found", file=sys.stderr)
+        return 1
+    if not bare:
+        print("no adapter is without firmware", file=sys.stderr)
+        return 0
+    models = {adapter.model.name for adapter in bare}
+    if len(models) > 1 and args.file is not None and not args.file.is_dir():
+        raise ValueError(
+            f"{args.file} is one model's firmware, and adapters of both"
+            f" models have none ({', '.join(sorted(models))}); give the"
+            " directory of both files, or no file"
+        )
+    paths = {adapter.path for adapter in bare}
+    for adapter in ready_adapters(args.file):
+        if adapter.path in paths:
+            print(adapter)
     return 0
 
 
@@ -302,17 +320,6 @@ def _query(args: argparse.Namespace) -> int:
     return 0
 
 
-def _add_model(verb: argparse.ArgumentParser) -> None:
-    by_name = {model.name: model for model in MODELS}
-    verb.add_argument(
-        "--model",
-        type=by_name.__getitem__,
-        choices=MODELS,
-        metavar="|".join(by_name),
-        help="which adapter, where there is one of each",
-    )
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="An Agilent 82357A or 82357B USB/GPIB adapter, by pyusb."
@@ -326,16 +333,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     verb.set_defaults(act=_find)
     verb = verbs.add_parser(
-        "load-firmware", help="upload the firmware to an adapter that has none"
+        "load-firmware",
+        help="upload the firmware to every adapter that has none, and print"
+        " each once it is ready, with its serial number",
     )
     verb.add_argument(
         "file",
         type=Path,
         nargs="?",
-        help="Intel HEX file, or its directory (default"
-        f" ${FIRMWARE_VARIABLE}, then the file the package comes with)",
+        help="Intel HEX file, or the directory of both models' files (default"
+        f" ${FIRMWARE_VARIABLE}, then the files the package comes with)",
     )
-    _add_model(verb)
     verb.set_defaults(act=_load_firmware)
     verb = verbs.add_parser(
         "query",

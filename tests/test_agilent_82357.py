@@ -897,13 +897,44 @@ def test_main_load_firmware(
     monkeypatch.setenv(FIRMWARE_VARIABLE, str(tmp_path / "absent.hex"))
     assert main(["load-firmware"]) == 1
     assert "absent.hex" in capsys.readouterr().err
-    assert main(["load-firmware", "--model", "82357A", str(firmware)]) == 1
-    assert "no 82357A found" in capsys.readouterr().err
-    assert main(["load-firmware", "--model", "82357B", str(firmware)]) == 0
+    with pytest.raises(SystemExit):
+        main(["load-firmware", "--model", "82357B", str(firmware)])
+    capsys.readouterr()
+    assert main(["load-firmware", str(firmware)]) == 0
     assert capsys.readouterr().out == (
         f"82357B, ready, serial {FIRST_SERIAL}, USB bus 1 port 1"
         f" address {FIRST_ADDRESS + 2}\n"
     )
+    assert main(["load-firmware"]) == 0
+    printed = capsys.readouterr()
+    assert (printed.out, printed.err) == ("", "no adapter is without firmware\n")
+    monkeypatch.setattr(bus, "devices", list)
+    assert main(["load-firmware"]) == 1
+    assert "no 82357A or 82357B found" in capsys.readouterr().err
+
+
+def test_main_load_firmware_uploads_to_every_adapter_without_it(
+    firmware: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    bus = FakeBus(MODEL_B, serial="MY2", ready=False)
+    ready = bus.add(MODEL_B, serial="MY3")
+    other = bus.add(MODEL_A, serial="MY1", ready=False)
+    monkeypatch.setattr(adapter_module, "LibusbBus", lambda: bus)
+    monkeypatch.delenv(FIRMWARE_VARIABLE, raising=False)
+    # One model's file is not uploaded to the other model.
+    assert main(["load-firmware", str(firmware)]) == 1
+    assert "is one model's firmware, and adapters of both" in capsys.readouterr().err
+    assert (bus.uploads, other.uploads) == (0, 0)
+    # The package's own files, each model its own.
+    assert main(["load-firmware"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "82357B, ready, serial MY2, USB bus 1 port 1 address 9",
+        "82357A, ready, serial MY1, USB bus 1 port 3 address 10",
+    ]
+    assert (bus.uploads, ready.uploads, other.uploads) == (2, 0, 1)
+    assert bus.history[0].ram != other.history[0].ram
 
 
 def test_main_query(
