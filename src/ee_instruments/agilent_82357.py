@@ -4,12 +4,17 @@ No kernel module and no linux-gpib library.  Agilent82357 opens resources
 as a pyvisa resource manager does, so a driver built on scpi.MessageInstrument
 takes it in the manager's place: `HP8560E(Agilent82357(), "GPIB0::11::INSTR")`.
 
-Tried on an 82357A and an 82357B with no instrument on the bus: the
-firmware upload (one for the A, two for the B), the bring-up, register
-reads, the 6-byte status reply, and a write, a read, a serial poll and a
-device clear to an address nobody is at, each a timeout after which the
-adapter answers again.  NOT TRIED WITH AN INSTRUMENT: no byte has gone to
-or come from one.  The rest is run only against a fake adapter
+Tried on an 82357B with a Keithley 2015 at address 22, through
+keithley_2015: queries (about 100 a second), readings, the error queue, a
+serial poll, a refused command, a read with nothing to say (a timeout,
+then settle() and the next query answered), replies of 496 to 3200 bytes,
+one of exactly 512 (a whole packet of data, the flags in a packet of
+their own), and reads ended by a count of 511 and of 512 with the rest
+read after.  Tried on an 82357A with no instrument on the bus only: the
+firmware upload, the bring-up, register reads, and a write, a read, a
+serial poll and a device clear to an address nobody is at, each a timeout
+after which the adapter answers again; no byte has gone to or come from an
+instrument through an 82357A.  The rest is run only against a fake adapter
 (tests/fake_agilent_82357.py), made from the same reading of the sources.
 
 Sources.  Agilent publishes no description of the adapter's USB protocol.
@@ -1253,7 +1258,7 @@ def _add_model(verb: argparse.ArgumentParser) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="An Agilent 82357A or 82357B USB/GPIB adapter, by pyusb."
-        "  Not tried with an instrument."
+        "  Tried on an 82357B with one instrument; on an 82357A with none."
     )
     verbs = parser.add_subparsers(metavar="VERB", required=True)
     verb = verbs.add_parser("find", help="list the adapters and whether each is ready")

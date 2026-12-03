@@ -470,7 +470,10 @@ serial number at 10 to 19, 0xAA at 20; the first upload came back as
 2. A write's interrupt packet: byte 0 bit 1, byte 1 = 0x20, bytes 2-5 =
    the count.
 3. A read of exactly 63 bytes (64k - 1; on a high-speed 82357B 511):
-   a zero-length packet follows the full one.
+   a zero-length packet follows the full one.  On a high-speed 82357B a
+   read ended by a count of 511, and one of 512, each left nothing behind
+   for the next read, and a reply of exactly 512 bytes ended by EOI was
+   read whole.
 4. Read and write without the no-address flags (addresses in bytes 1 and
    2, 0xFF for no secondary): one command per message works.
 5. Serial poll by read flags 0x0A, count 1.
