@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  ci:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Without a matrix, CI silently tests whatever interpreter it happens to
+        # find. 3.11 is the declared floor.
+        python-version: ["3.11", "3.12", "3.13"]
+    # @v1, not @main: at the tag the workflow's own composite actions are
+    # pinned to @v1 too, so this pins the whole tree rather than just the entry
+    # point.
+    uses: charlieh0tel/deb-workflows/.github/workflows/python-ci.yml@v1
+    with:
+      python-version: ${{ matrix.python-version }}
+    # Defaults cover the rest: the workflow detects uv from uv.lock, then
+    # lock-check=auto makes the sync `--locked`; the test slot runs pytest
+    # (tests/, configured in pyproject.toml); lint/format run ruff from the
+    # locked project environment (ruff.toml pins the rule set).
+      # This is a uv project, so pip-audit runs against the locked project
+      # environment and nothing else -- none of the runner image's own
+      # packages, which is why the shared workflow leaves it off by default.
+      audit-command: pip-audit
+
+  # The shared workflow has no type-check slot, so mypy runs here. One
+  # interpreter, the declared floor: mypy checks against the version it runs
+  # on, and [tool.mypy] in pyproject.toml sets what it checks.
+  mypy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.11"
+      - run: uv sync --locked
+      - run: uv run mypy
+
+  # actionlint is not installed locally; CI is where the workflows are linted.
+  actionlint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: rhysd/actionlint@v1.7.12
