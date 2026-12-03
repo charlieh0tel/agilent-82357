@@ -695,18 +695,6 @@ def _identified(bus: UsbBus, found: FoundAdapter) -> FoundAdapter:
     return replace(found, serial=bus.serial(found.device))
 
 
-def _only_adapter(bus: UsbBus, model: Model | None) -> FoundAdapter:
-    found = find_adapters(bus, model)
-    if not found:
-        raise AdapterError(f"no {model.name if model else '82357A or 82357B'} found")
-    if len(found) > 1:
-        raise AdapterError(
-            f"{len(found)} adapters found; one of a model at a time, the model"
-            " given if there are both: " + "; ".join(str(adapter) for adapter in found)
-        )
-    return found[0]
-
-
 @dataclass(frozen=True)
 class HexRecord:
     """Bytes of an Intel HEX file and the address they load at."""
@@ -860,20 +848,6 @@ def _with_firmware(
         if found.state is State.READY:
             return found
     raise AdapterError(f"{found} after {model.uploads} uploads")
-
-
-def load_firmware(
-    firmware: Path | None = None,
-    *,
-    model: Model | None = None,
-    bus: UsbBus | None = None,
-) -> FoundAdapter:
-    """The one adapter on the bus (of `model`, if given: one of each may
-    then be on it), with its firmware, uploaded if it has none.  The file
-    is firmware_path()'s.  Raises AdapterError unless there is exactly
-    one adapter, and as an upload does; FirmwareNotFound."""
-    bus = bus or LibusbBus()
-    return _with_firmware(bus, _only_adapter(bus, model), firmware)
 
 
 def ready_adapters(

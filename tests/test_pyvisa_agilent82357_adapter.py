@@ -53,13 +53,13 @@ from pyvisa_agilent82357.adapter import (
     READ_CHUNK,
     AdapterError,
     FirmwareNotFound,
+    FoundAdapter,
     HexRecord,
     Link,
     Model,
     State,
     find_adapters,
     firmware_path,
-    load_firmware,
     parse_intel_hex,
     ready_adapters,
 )
@@ -160,6 +160,12 @@ def read_message(link: Link) -> bytes:
     data, ended = link.receive(READ_CHUNK, None, TIMEOUT_MS)
     assert ended & ENDED_BY_EOI
     return data
+
+
+def one_ready(firmware: Path | None, *, bus: FakeBus) -> FoundAdapter:
+    """The bus's one adapter, with firmware."""
+    (found,) = ready_adapters(firmware, bus=bus)
+    return found
 
 
 @pytest.fixture
@@ -366,14 +372,14 @@ def test_firmware_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(adapter_module, "FIRMWARE_DIRS", (tmp_path,))
     bus = FakeBus(MODEL_A, ready=False)
     with pytest.raises(FirmwareNotFound, match="82357a_fw.hex in https://github.com"):
-        load_firmware(bus=bus)
+        one_ready(None, bus=bus)
     assert bus.adapter.cpucs == []
 
 
 def test_upload_82357a(firmware: Path) -> None:
     bus = FakeBus(MODEL_A, ready=False)
     bare = bus.adapter
-    found = load_firmware(firmware, bus=bus)
+    found = one_ready(firmware, bus=bus)
     assert bare.cpucs == [1, 0]
     assert bare.ram == [(r.address, r.data) for r in RECORDS]
     assert bus.released == [bare]
@@ -385,14 +391,14 @@ def test_upload_when_the_adapter_leaves_before_it_answers(firmware: Path) -> Non
     bus = FakeBus(MODEL_A, ready=False)
     bare = bus.adapter
     bare.gone_at_release = True
-    found = load_firmware(firmware, bus=bus)
+    found = one_ready(firmware, bus=bus)
     assert bare.cpucs == [1, 0]
     assert (found.state, found.device) == (State.READY, bus.adapter)
 
 
 def test_upload_82357b_takes_two(firmware: Path) -> None:
     bus = FakeBus(MODEL_B, ready=False)
-    found = load_firmware(firmware, bus=bus)
+    found = one_ready(firmware, bus=bus)
     first, second, ready = bus.history
     assert first.ram == second.ram == [(r.address, r.data) for r in RECORDS]
     assert first.cpucs == second.cpucs == [1, 0]
@@ -402,7 +408,7 @@ def test_upload_82357b_takes_two(firmware: Path) -> None:
 
 def test_upload_not_needed() -> None:
     bus = FakeBus(MODEL_B)
-    assert load_firmware(bus=bus).device is bus.adapter
+    assert one_ready(None, bus=bus).device is bus.adapter
     assert bus.uploads == 0
 
 
@@ -411,13 +417,13 @@ def test_upload_never_comes_back(
 ) -> None:
     monkeypatch.setattr(adapter_module, "REENUMERATION_TIMEOUT_S", 0.01)
     with pytest.raises(AdapterError, match="not back on the bus"):
-        load_firmware(firmware, bus=FakeBus(MODEL_A, ready=False, returns=False))
+        one_ready(firmware, bus=FakeBus(MODEL_A, ready=False, returns=False))
 
 
 def test_upload_leaves_it_bare(firmware: Path) -> None:
     bus = FakeBus(MODEL_B, ready=False, uploads_needed=3)
     with pytest.raises(AdapterError, match="no firmware.*after 2 uploads"):
-        load_firmware(firmware, bus=bus)
+        one_ready(firmware, bus=bus)
 
 
 def test_upload_refuses_external_memory(tmp_path: Path) -> None:
@@ -425,17 +431,20 @@ def test_upload_refuses_external_memory(tmp_path: Path) -> None:
     path.write_text(":011B4000AAFA\n:00000001FF\n")
     bus = FakeBus(MODEL_A, ready=False)
     with pytest.raises(ValueError, match="beyond the 82357A's RAM"):
-        load_firmware(path, bus=bus)
+        one_ready(path, bus=bus)
     assert bus.adapter.cpucs == []
 
 
-def test_an_upload_waits_for_its_own_model(firmware: Path) -> None:
+def test_an_upload_waits_for_its_own_adapter(firmware: Path) -> None:
     bus = FakeBus(MODEL_A, ready=False)
     other = FakeAdapter(MODEL_B, ready=True, address=99)
     alone = bus.devices
     bus.devices = lambda: [other, *alone()]  # type: ignore[method-assign]
-    found = load_firmware(firmware, model=MODEL_A, bus=bus)
-    assert (found.model, found.state) == (MODEL_A, State.READY)
+    found = ready_adapters(firmware, bus=bus)
+    assert [(a.model, a.state, a.device) for a in found] == [
+        (MODEL_B, State.READY, other),
+        (MODEL_A, State.READY, bus.adapter),
+    ]
 
 
 @pytest.mark.parametrize("model", MODELS)
