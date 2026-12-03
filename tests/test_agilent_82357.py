@@ -72,6 +72,9 @@ ADDRESS = 11
 RESOURCE = f"GPIB0::{ADDRESS}::INSTR"
 # Where the package's own firmware files are.
 BUNDLED = Path(adapter_module.__file__).parent / "firmware"
+# Parts of what `find` prints.
+PLACEHOLDER = "(the firmware's placeholder)"
+AT_PORT_3 = "USB bus 1 port 3 address 7"
 # Two data records and the end, as a firmware file.
 FIRMWARE = ":03000000020B2FC1\n:0400100001020304E2\n:00000001FF\n"
 RECORDS = [HexRecord(0x0000, b"\x02\x0b\x2f"), HexRecord(0x0010, b"\x01\x02\x03\x04")]
@@ -857,8 +860,25 @@ def test_main_find(
     monkeypatch.setattr(adapter_module, "LibusbBus", lambda: bus)
     assert main(["find"]) == 0
     assert capsys.readouterr().out == (
-        f"82357B, no firmware, USB bus 1 port 1 address {FIRST_ADDRESS}\n"
+        f"no board yet: 82357B, no firmware, USB bus 1 port 1 address {FIRST_ADDRESS}\n"
     )
+    # Ready adapters have the default numbering's board numbers: by serial
+    # number, then those with none of their own by port.
+    bus.add(MODEL_A, serial="MY5")
+    bus.add(MODEL_B, serial=PLACEHOLDER_SERIAL)
+    bus.add(MODEL_B, serial="MY3")
+    bus.add(MODEL_A, serial=None)
+    assert main(["find"]) == 0
+    printed = capsys.readouterr()
+    assert printed.out.splitlines() == [
+        "no board yet: 82357B, no firmware, USB bus 1 port 1 address 5",
+        "GPIB1: 82357A, ready, serial MY5, USB bus 1 port 2 address 6",
+        f"GPIB2: 82357B, ready, serial US12345678 {PLACEHOLDER}, {AT_PORT_3}",
+        "GPIB0: 82357B, ready, serial MY3, USB bus 1 port 4 address 8",
+        "GPIB3: 82357A, ready, serial not read, USB bus 1 port 5 address 9",
+    ]
+    assert "they may change when the others have it" in printed.err
+    assert bus.uploads == 0
     monkeypatch.setattr(bus, "devices", list)
     assert main(["find"]) == 1
     assert "no 82357A or 82357B found" in capsys.readouterr().err
@@ -920,6 +940,18 @@ def test_main_query(
     monkeypatch.setenv(BOARDS_VARIABLE, "GPIB5=MY2")
     assert main(["query", "--board", "5", str(ADDRESS), "*IDN?"]) == 0
     assert capsys.readouterr().out == "HP8560E,002,H03\n"
+    # By serial number, whatever the variable assigns.
+    assert main(["query", "--serial", "MY1", str(ADDRESS), "*IDN?"]) == 0
+    assert capsys.readouterr().out == "KEITHLEY,2015\n"
+    assert main(["query", "--serial", "MY2", "--timeout", "0.05", "5", "X"]) == 1
+    assert "serial MY2 address 5: 'X' not taken" in capsys.readouterr().err
+    assert main(["query", "--serial", "MY9", str(ADDRESS), "*IDN?"]) == 1
+    assert "no adapter is GPIB0 (serial number MY9)" in capsys.readouterr().err
+    assert main(["query", "--serial", PLACEHOLDER_SERIAL, "22", "*IDN?"]) == 1
+    assert "is not an adapter's own serial number" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        main(["query", "--serial", "MY1", "--board", "1", "22", "*IDN?"])
+    assert "not allowed with argument" in capsys.readouterr().err
     monkeypatch.setenv(BOARDS_VARIABLE, "MY2")
     assert main(["query", str(ADDRESS), "*IDN?"]) == 1
     assert "'MY2' is not a board assignment" in capsys.readouterr().err

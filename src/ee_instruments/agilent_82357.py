@@ -41,6 +41,7 @@ from pyvisa_agilent82357.adapter import (
     LibusbBus,
     Link,
     Model,
+    State,
     UsbBus,
     checked_address,
     describe_ending,
@@ -49,7 +50,7 @@ from pyvisa_agilent82357.adapter import (
     timeouts_as_visa,
     whole_ms,
 )
-from pyvisa_agilent82357.highlevel import BOARDS_VARIABLE
+from pyvisa_agilent82357.highlevel import BOARDS_VARIABLE, number_boards
 
 logger = logging.getLogger(__name__)
 
@@ -241,10 +242,23 @@ class Agilent82357:
 
 def _find(args: argparse.Namespace) -> int:
     found = find_adapters()
-    for adapter in found:
-        print(adapter)
+    ready = [adapter for adapter in found if adapter.state is State.READY]
+    # Board number of each by the default numbering, by its place in `found`.
+    boards = {
+        found.index(adapter): board
+        for board, adapter in number_boards(ready, {}).items()
+    }
+    for place, adapter in enumerate(found):
+        board = f"GPIB{boards[place]}" if place in boards else "no board yet"
+        print(f"{board}: {adapter}")
     if not found:
         print("no 82357A or 82357B found", file=sys.stderr)
+    elif ready and len(ready) < len(found):
+        print(
+            "the board numbers are of the adapters that have firmware; they"
+            " may change when the others have it",
+            file=sys.stderr,
+        )
     return 0 if found else 1
 
 
@@ -254,10 +268,16 @@ def _load_firmware(args: argparse.Namespace) -> int:
 
 
 def _query(args: argparse.Namespace) -> int:
-    manager = pyvisa.ResourceManager(_BACKEND)
+    if args.serial is None:
+        board, where, boards = args.board, f"GPIB{args.board}", ""
+    else:
+        # The adapter of that serial number as the one board there is.
+        board, where = _BOARD, f"serial {args.serial}"
+        boards = f"GPIB{_BOARD}={args.serial}"
+    manager = pyvisa.ResourceManager(boards + _BACKEND)
     try:
         resource = manager.open_resource(
-            f"GPIB{args.board}::{args.address}::INSTR",
+            f"GPIB{board}::{args.address}::INSTR",
             timeout=args.timeout * MS_PER_S,
             write_termination="",
         )
@@ -272,7 +292,7 @@ def _query(args: argparse.Namespace) -> int:
             if error.error_code != StatusCode.error_timeout:
                 raise
             print(
-                f"GPIB{args.board} address {args.address}: {args.command!r}"
+                f"{where} address {args.address}: {args.command!r}"
                 f" not {said} in {args.timeout:g} s",
                 file=sys.stderr,
             )
@@ -298,7 +318,12 @@ def main(argv: list[str] | None = None) -> int:
         description="An Agilent 82357A or 82357B USB/GPIB adapter, by pyusb."
     )
     verbs = parser.add_subparsers(metavar="VERB", required=True)
-    verb = verbs.add_parser("find", help="list the adapters and whether each is ready")
+    verb = verbs.add_parser(
+        "find",
+        help="list the adapters: each one's board number as the pyvisa"
+        " backend numbers them by default, model, state, serial number and"
+        " USB port",
+    )
     verb.set_defaults(act=_find)
     verb = verbs.add_parser(
         "load-firmware", help="upload the firmware to an adapter that has none"
@@ -320,14 +345,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     verb.add_argument("address", type=int, help="primary address")
     verb.add_argument("command")
-    verb.add_argument(
+    which = verb.add_mutually_exclusive_group()
+    which.add_argument(
         "--board",
         type=int,
         default=_BOARD,
         metavar="N",
         help="which adapter: GPIB<N> of the pyvisa backend, which numbers the"
         f" adapters by serial number, or as ${BOARDS_VARIABLE} says (default"
-        f" {_BOARD})",
+        f" {_BOARD}); `find` prints the numbers",
+    )
+    which.add_argument(
+        "--serial",
+        metavar="S",
+        help="which adapter, by its USB serial number, as `find` prints it",
     )
     verb.add_argument(
         "--timeout", type=float, default=10.0, metavar="S", help="default 10"
