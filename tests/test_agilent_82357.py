@@ -1,3 +1,4 @@
+import logging
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -78,6 +79,8 @@ AT_PORT_3 = "USB bus 1 port 3 address 7"
 # Two data records and the end, as a firmware file.
 FIRMWARE = ":03000000020B2FC1\n:0400100001020304E2\n:00000001FF\n"
 RECORDS = [HexRecord(0x0000, b"\x02\x0b\x2f"), HexRecord(0x0010, b"\x01\x02\x03\x04")]
+# Untalk and unlisten, sent before the adapter lets go of the bus.
+UNADDRESS = bytes([UNTALK, UNLISTEN])
 # Bus commands that address the instrument to listen, and to talk.
 TO_LISTEN = bytes([UNLISTEN, TALK | DEFAULT_ADDRESS, LISTEN | ADDRESS])
 TO_TALK = bytes([UNLISTEN, LISTEN | DEFAULT_ADDRESS, TALK | ADDRESS])
@@ -404,7 +407,10 @@ def test_bring_up(model: Model) -> None:
         count = len(writes)
         manager.open_resource("GPIB0::12::INSTR")
         assert len(adapter.register_writes) == count
+    # Untalk and unlisten, which nobody on this bus takes, then idle.
+    assert adapter.commands == [UNADDRESS]
     assert adapter.register_writes[count:] == [
+        (AUXILIARY, TAKE_CONTROL),
         (AUXILIARY, CHIP_RESET_ON),
         (HARDWARE, hardware & ~0x01),
         (PROTOCOL, 0),
@@ -413,6 +419,86 @@ def test_bring_up(model: Model) -> None:
         (LEDS, 0),
     ]
     assert bus.released == [adapter]
+    assert adapter.unread == 0
+
+
+def test_close_leaves_nobody_addressed() -> None:
+    bus = FakeBus(MODEL_A)
+    instrument = bus.instruments[ADDRESS] = FakeInstrument()
+    instrument.output.append(b"+1\n")
+    adapter = bus.adapter
+    with Agilent82357(bus=bus) as manager:
+        assert manager.open_resource(RESOURCE).read() == "+1\n"
+        # The instrument is left addressed to talk.
+        assert adapter.talker == ADDRESS
+        count = len(adapter.register_writes)
+    assert adapter.commands == [TO_TALK, UNADDRESS]
+    assert [adapter.talker, adapter.listeners] == [None, set()]
+    # Before the 9914 is put in reset, which lets go of ATN.
+    assert adapter.register_writes[count : count + 2] == [
+        (AUXILIARY, TAKE_CONTROL),
+        (AUXILIARY, CHIP_RESET_ON),
+    ]
+    assert adapter.unread == 0
+
+
+def test_an_untalk_nobody_takes_is_logged_at_debug_and_close_goes_on(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    bus = FakeBus(MODEL_B)
+    with Agilent82357(bus=bus) as manager:
+        manager.open_resource(RESOURCE)
+    (record,) = [r for r in caplog.records if "untalk and unlisten failed" in r.message]
+    assert record.levelno == logging.DEBUG
+    assert not [r for r in caplog.records if r.levelno > logging.INFO]
+    adapter = bus.adapter
+    assert adapter.aborts == [0]
+    assert not adapter.registers[HARDWARE] & 0x01
+    assert bus.released == [adapter]
+    assert adapter.unread == 0
+
+
+def test_an_adapter_left_up_is_unaddressed_before_its_9914_is_reset() -> None:
+    bus = FakeBus(MODEL_A)
+    instrument = bus.instruments[ADDRESS] = FakeInstrument()
+    instrument.output.extend([b"+1\n", b"+2\n"])
+    adapter = bus.adapter
+    # A process that ends with no close: the adapter up, the instrument
+    # addressed to talk.
+    assert Agilent82357(bus=bus).open_resource(RESOURCE).read() == "+1\n"
+    count = len(adapter.register_writes)
+    running = adapter.registers[HARDWARE]
+    assert running & 0x01
+    with Agilent82357(bus=bus) as manager:
+        resource = manager.open_resource(RESOURCE)
+        assert adapter.commands == [TO_TALK, UNADDRESS]
+        assert adapter.register_writes[count : count + 3] == [
+            (AUXILIARY, TAKE_CONTROL),
+            (HARDWARE, running & ~0x07),
+            (HARDWARE, (running & ~0x07) | 0x01 | 0x04),
+        ]
+        assert resource.read() == "+2\n"
+    assert adapter.unread == 0
+
+
+def test_a_running_bit_read_from_a_9914_in_reset_does_not_stop_the_bring_up(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    adapter, instrument, resource = opened()
+    assert resource._link is not None
+    resource._link.idle()
+    # As an adapter reads after idle(): the bit set, the 9914 in reset.
+    adapter.registers[HARDWARE] |= 0x01
+    caplog.clear()
+    commands = len(adapter.commands)
+    resource._link.start(DEFAULT_ADDRESS)
+    assert "untalk and unlisten failed: ATN not asserted" in caplog.text
+    assert not [r for r in caplog.records if r.levelno > logging.DEBUG]
+    assert len(adapter.commands) == commands
+    resource.write("*RST")
+    assert instrument.heard == [b"*RST"]
     assert adapter.unread == 0
 
 
@@ -785,6 +871,8 @@ def test_read_stb_is_a_serial_poll() -> None:
 
 def test_read_stb_that_times_out_still_ends_the_poll() -> None:
     bus = FakeBus(MODEL_A)
+    # Another instrument takes the commands; none is at ADDRESS.
+    bus.instruments[ADDRESS + 1] = FakeInstrument()
     resource = Agilent82357(bus=bus).open_resource(RESOURCE)
     with pytest.raises(pyvisa.errors.VisaIOError) as raised:
         resource.read_stb()

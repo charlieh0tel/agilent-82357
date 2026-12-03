@@ -106,6 +106,19 @@ is raised as pyusb's usb.core.USBError.
 Every wait is bounded: a timeout that is not a finite positive number is
 refused.
 
+Letting go of the bus.  An instrument left addressed to talk takes ATN
+going false as its turn to talk, and the adapter lets go of ATN when its
+9914 is reset: a Keithley 2015 with nothing to say queued -420, "Query
+UNTERMINATED", and beeped at every close.  So idle() sends untalk and
+unlisten first, and start() does before it resets a 9914 that reads as
+running, as one left up by a process that ended with no idle() does.
+With that, 60 sessions of open, query and close on each adapter left no
+error, also when a session ended in a serial poll, a device clear, a go
+to local, REN off and on, or a write.  The untalk fails, and that is
+logged at debug level, on a bus with no instrument (no acceptor) and
+when the 9914 is in reset, whose running bit in the hardware register
+reads set even after idle().
+
 Several adapters.  An adapter with firmware has a USB serial-number
 string: the firmware's, 10 characters it takes from the adapter's EEPROM,
 "US12345678" if the EEPROM has none (docs/agilent_82357_protocol.md),
@@ -231,6 +244,8 @@ T1_STEP_NS = 21
 T1_BITS = range(0x11, 0x73)
 # Address status readings taken for ATN before giving up.
 ATN_POLLS = 10
+# How long the untalk and unlisten before the bus is let go may take.
+UNADDRESS_TIMEOUT_MS = 500
 
 # bmRequestType: vendor, to and from the device.
 _VENDOR_OUT = 0x40
@@ -917,7 +932,12 @@ class Link:
         # The 9914 through its hardware reset and out of it first: held in
         # it, as idle() leaves it, it takes none of the setup (seen on an
         # 82357A, which then never asserted ATN).
-        held = self.read_register(_HARDWARE) & ~_HW_LOW_BITS
+        was = self.read_register(_HARDWARE)
+        if was & _HW_9914_RUNNING:
+            # Left up by a process that ended without idle(): the reset
+            # below lets go of ATN, so nobody is left addressed first.
+            self._unaddress()
+        held = was & ~_HW_LOW_BITS
         running = held | _HW_9914_RUNNING | _HW_NO_PARALLEL_POLL
         self.write_registers((_HARDWARE, held), (_HARDWARE, running))
         self.write_registers(*_SETUP_9914, (_T1, t1), (_ADDRESS, address), *_SETUP_REST)
@@ -942,8 +962,24 @@ class Link:
         self.write_registers((_ADDRESS, address))
         self.address = address
 
+    def _unaddress(self) -> None:
+        """Untalk and unlisten, before the adapter lets go of ATN.  An
+        instrument left addressed to talk takes ATN going false as its
+        turn to talk: a Keithley 2015 with nothing to say queued -420,
+        "Query UNTERMINATED", at every close, and at times stopped taking
+        bus commands for a while.  A failure is logged at debug level
+        and is usual: a bus with no instrument takes no command, nor
+        does a 9914 in reset.  What follows resets the 9914 in any
+        case."""
+        try:
+            self.command(bytes([UNTALK, UNLISTEN]), UNADDRESS_TIMEOUT_MS)
+        except (AdapterError, pyvisa.errors.VisaIOError, usb.core.USBError) as error:
+            logger.debug("untalk and unlisten failed: %s", error)
+
     def idle(self) -> None:
-        """The 9914 in reset, interrupts and LEDs off."""
+        """Nobody left addressed, then the 9914 in reset, interrupts and
+        LEDs off."""
+        self._unaddress()
         self.hardware &= ~_HW_9914_RUNNING
         self.write_registers(
             (_AUXILIARY, _CHIP_RESET | _SET), (_HARDWARE, self.hardware), *_IDLE

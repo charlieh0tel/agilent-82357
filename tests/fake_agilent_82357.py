@@ -46,6 +46,11 @@ HARDWARE = 0x0A
 STANDBY = 0x0B
 TAKE_CONTROL = 0x0C
 ATN = 0x20
+# The auxiliary command that ends the 9914's chip reset; with SET, that
+# begins it.  The hardware control register's bit for the 9914 out of its
+# hardware reset.
+CHIP_RESET = 0x00
+HW_9914_RUNNING = 0x01
 # Auxiliary commands that release IFC and REN; with SET, that assert them.
 INTERFACE_CLEAR = 0x0F
 REMOTE_ENABLE = 0x10
@@ -139,7 +144,10 @@ class FakeAdapter:
     written with the slow flag; otherwise the transfer ends at once with
     NOT_ADDRESSED and nothing goes over the bus.
 
-    `instruments` are on its bus by primary address.  A write to an address
+    `instruments` are on its bus by primary address.  Bus commands are
+    taken only if there is an instrument, any, to accept them, and with ATN,
+    which a 9914 in either of its resets does not assert.  Without an
+    acceptor they never complete.  A write to an address
     with no instrument never completes; aborted, it ends with a write-end
     packet that says so, which comes only to an interrupt transfer that
     waits WRITE_END_WAIT_MS.  A read with nothing to read never
@@ -186,6 +194,8 @@ class FakeAdapter:
         self.register_writes: list[tuple[int, int]] = []
         self.registers: dict[int, int] = {HARDWARE: HARDWARE_AT_RESET}
         self.atn = False
+        # The 9914 held by its chip reset auxiliary command.
+        self.chip_reset = False
         # REN, the pulses of IFC, and the local lockouts sent.
         self.ren = False
         self.interface_clears = 0
@@ -297,8 +307,15 @@ class FakeAdapter:
         self.register_writes.append((register, value))
         if register != AUXILIARY:
             self.registers[register] = value
+        elif value == CHIP_RESET | SET:
+            self.chip_reset = True
+            self.atn = False
+        elif value == CHIP_RESET:
+            self.chip_reset = False
         elif value == TAKE_CONTROL:
-            self.atn = True
+            # A 9914 in reset, the chip's or the hardware's, takes no
+            # control.
+            self.atn = self.running
         elif value == STANDBY:
             self.atn = False
         elif value & ~SET == REMOTE_ENABLE:
@@ -310,6 +327,11 @@ class FakeAdapter:
             self.listeners.clear()
             self.talker = None
 
+    @property
+    def running(self) -> bool:
+        """The 9914 is out of both of its resets."""
+        return bool(self.registers[HARDWARE] & HW_9914_RUNNING) and not self.chip_reset
+
     def _read_register(self, register: int) -> int:
         if register == ADDRESS_STATUS:
             return ATN if self.atn else 0
@@ -319,6 +341,10 @@ class FakeAdapter:
         if flags & WRITE_ATN:
             assert self.atn, "bus commands without ATN"
             self.commands.append(data)
+            if not self.instruments:
+                # No acceptor: the first byte is never taken.
+                self._writing = True
+                return
             for code in data:
                 self._command(code)
             if flags & WRITE_SLOW:

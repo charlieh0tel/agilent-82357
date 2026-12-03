@@ -20,6 +20,7 @@ from fake_agilent_82357 import (
     SELECTED_DEVICE_CLEAR,
     SERIAL_POLL_DISABLE,
     SERIAL_POLL_ENABLE,
+    TAKE_CONTROL,
     TALK,
     UNLISTEN,
     UNTALK,
@@ -696,7 +697,10 @@ def test_an_adapter_stays_up_until_the_manager_is_closed(usb: FakeBus) -> None:
         writes = len(adapter.register_writes)
     # Closing the manager idles the adapter and gives the device up.
     assert usb.released == [adapter]
+    # Nobody is left addressed, then the 9914 is put in reset.
+    assert adapter.commands[-1] == bytes([UNTALK, UNLISTEN])
     assert adapter.register_writes[writes:] == [
+        (AUXILIARY, TAKE_CONTROL),
         (AUXILIARY, CHIP_RESET_ON),
         (HARDWARE, adapter.registers[HARDWARE]),
         (PROTOCOL, 0),
