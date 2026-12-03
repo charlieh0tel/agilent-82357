@@ -64,12 +64,6 @@
   `reg` but not to `rgstr`.  Domain acronyms are fine (`ifc`, `ren`,
   `eoi`, `atn`).
 
-## GitHub
-
-- Link an HTML file in the repo from Markdown through
-  `https://htmlpreview.github.io/?` followed by its GitHub URL, so it
-  renders.
-
 ## Shell
 
 * Use Google shell style.
@@ -83,6 +77,8 @@
 
 ## Working style
 
+- Keep commits small and commit as you go.
+- Keep PRs focused and make one before moving on to something new.
 - **Adversarial review**: when a new idea/direction lands, run an
   adversarial review pass on it (what breaks, what it costs, what it
   forecloses) before/while implementing, and say so plainly.
