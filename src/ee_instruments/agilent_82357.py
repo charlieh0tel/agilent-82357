@@ -60,7 +60,11 @@ an error code, 0 for none.
 - 0x03 reads bus bytes: two address bytes (unused), flags, the count as 32
   bits, the end character.  The reply is the bytes, then one byte of flags
   saying what ended the read (EOI 0x01, end character 0x08, abort 0x10,
-  count 0x20).  The firmware sends the bytes in full packets as they come
+  count 0x20, the firmware's own addressing unfinished 0x40, the adapter
+  not addressed 0x80).  The same flags are in a write's status.  Write
+  flag 0x02 and read flag 0x01, which the reference sets, are tested by
+  neither firmware and are not sent.  The firmware sends the bytes in
+  full packets as they come
   and always ends the reply with a short packet: a zero-length one when
   the bytes and the flags byte fill their last packet.  So a reply is
   asked for with room to spare (_reply_size()), for the transfer to end on
@@ -113,11 +117,13 @@ To check on a real adapter, none of it tried:
   clear and remote enable, the adapter's own address (21 here);
 - addressing: bus commands are sent as bytes under ATN and the adapter is
   told not to address (flag 0x08 in a write, 0x02 in a read), as the
-  reference does; whether the adapter then talks and listens at its own
-  address;
-- EOI: sent with the last byte of a write (flag 0x01); a read ended by it;
-  a read ended by an end character; a read ended by its count (the flags
-  byte is trusted only for EOI and the end character);
+  reference does.  The firmware watches command bytes written with flags
+  0x10 and 0x04 for its own talk and listen address, and sends data only
+  when it saw the first and reads only when it saw the second; that it
+  then talks and listens on the bus;
+- EOI: sent with the last byte of a write (flag 0x01); a read ended by it
+  (always: the firmware tests no flag for it); a read ended by an end
+  character; a read ended by its count;
 - a reply whose bytes and flags byte fill whole USB packets (a read of 63
   bytes ended by its count): that a zero-length packet follows, as the
   firmware's code has it;
@@ -245,19 +251,31 @@ _MAX_REGISTER_WRITES = 31
 
 # Flags of a bus write.
 _WRITE_EOI = 0x01
-_WRITE_SLOW_FIRST_BYTE = 0x02
 _WRITE_SLOW = 0x04
 _WRITE_NO_ADDRESS = 0x08
 _WRITE_ATN = 0x10
-# Flags of a bus read.
-_READ_UNTIL_EOI = 0x01
+# Flags of a bus read; EOI ends one whatever they are.
 _READ_NO_ADDRESS = 0x02
 _READ_UNTIL_CHARACTER = 0x04
-# What ended a bus read, its reply's last byte.
+# What ended a transfer: a bus read's reply's last byte, and the second
+# byte of a write's status.
 ENDED_BY_EOI = 0x01
 ENDED_BY_CHARACTER = 0x08
 ENDED_BY_ABORT = 0x10
 ENDED_BY_COUNT = 0x20
+ADDRESSING_UNFINISHED = 0x40
+NOT_ADDRESSED = 0x80
+# Flag -> what it says, for messages.
+_ENDINGS = {
+    ENDED_BY_EOI: "EOI",
+    ENDED_BY_CHARACTER: "end character",
+    ENDED_BY_ABORT: "aborted",
+    ENDED_BY_COUNT: "count reached",
+    ADDRESSING_UNFINISHED: "the adapter's addressing did not finish",
+    NOT_ADDRESSED: "the adapter is not addressed",
+}
+# Where the flags are in a status reply.
+_STATUS_FLAGS = 1
 
 # Interrupt packet: its size, and the bit of its first byte for a write done.
 _INTERRUPT_SIZE = 8
@@ -728,6 +746,12 @@ def _reply_size(count: int) -> int:
     return ((count + 1) // REPLY_BLOCK + 1) * REPLY_BLOCK
 
 
+def _ending(flags: int) -> str:
+    """A transfer's flags, with what each says."""
+    said = [name for flag, name in _ENDINGS.items() if flags & flag]
+    return f"flags {flags:#04x} ({', '.join(said) or 'none known'})"
+
+
 def _error_name(code: int) -> str:
     return f"error {code} ({_ERRORS.get(code, 'unknown')})"
 
@@ -849,9 +873,7 @@ class _Link:
         """Bytes onto the bus; returns once the adapter says all are out.
         A timeout aborts the write and raises pyvisa's timeout."""
         request = (
-            bytes(
-                [_WRITE_BUS, 0, 0, flags | _WRITE_NO_ADDRESS | _WRITE_SLOW_FIRST_BYTE]
-            )
+            bytes([_WRITE_BUS, 0, 0, flags | _WRITE_NO_ADDRESS])
             + len(data).to_bytes(4, "little")
             + data
         )
@@ -874,7 +896,10 @@ class _Link:
         if len(status) != _STATUS_SIZE:
             raise AdapterError(f"write status answered {status.hex(' ') or 'nothing'}")
         if (written := int.from_bytes(status[_STATUS_COUNT], "little")) != len(data):
-            raise AdapterError(f"{written} of {len(data)} bytes written to the bus")
+            raise AdapterError(
+                f"{written} of {len(data)} bytes written to the bus,"
+                f" {_ending(status[_STATUS_FLAGS])}"
+            )
 
     def command(self, codes: bytes, timeout_ms: int) -> None:
         """Bus commands, with ATN."""
@@ -896,8 +921,9 @@ class _Link:
     ) -> tuple[bytes, int]:
         """Up to `count` bytes from the addressed talker, until EOI or
         `end_character`, and what ended them (ENDED_BY_*).  A timeout
-        aborts the read, drops what it had and raises pyvisa's timeout."""
-        flags = _READ_NO_ADDRESS | _READ_UNTIL_EOI
+        aborts the read, drops what it had and raises pyvisa's timeout.
+        Raises AdapterError if the adapter was not addressed to listen."""
+        flags = _READ_NO_ADDRESS
         if end_character is not None:
             flags |= _READ_UNTIL_CHARACTER
         request = (
@@ -925,6 +951,8 @@ class _Link:
         self.auxiliary(_TAKE_CONTROL)
         if not reply:
             raise AdapterError("a bus read answered nothing")
+        if reply[-1] & (ADDRESSING_UNFINISHED | NOT_ADDRESSED):
+            raise AdapterError(f"a bus read ended with {_ending(reply[-1])}")
         return reply[:-1], reply[-1]
 
     def _abandon_read(self, count: int) -> bool:
@@ -1019,7 +1047,7 @@ class GpibResource:
             if len(data) != READ_CHUNK:
                 raise AdapterError(
                     f"GPIB address {self.address}: a read of {len(data)} bytes"
-                    f" ended with flags {ended:#04x}"
+                    f" ended with {_ending(ended)}"
                 )
         return bytes(message).removesuffix(ending).decode(self.encoding)
 
@@ -1037,7 +1065,7 @@ class GpibResource:
             if not data and not ended & ENDED_BY_EOI:
                 raise AdapterError(
                     f"GPIB address {self.address}: a read of no bytes"
-                    f" ended with flags {ended:#04x}"
+                    f" ended with {_ending(ended)}"
                 )
         return bytes(taken)
 
@@ -1075,7 +1103,7 @@ class GpibResource:
         if len(data) != 1:
             raise AdapterError(
                 f"GPIB address {self.address}: a serial poll read {len(data)}"
-                f" bytes, ended with flags {ended:#04x}"
+                f" bytes, ended with {_ending(ended)}"
             )
         return data[0]
 

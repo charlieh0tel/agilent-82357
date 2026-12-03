@@ -75,6 +75,10 @@ IFC_OFF = 0x0F
 REN_ON = 0x90
 CHIP_RESET_ON = 0x80
 FLUSH = 1
+# A bus read's flags: the adapter is not to address.
+NO_ADDRESS = 0x02
+# And it ends on the end character.
+UNTIL_CHARACTER = 0x04
 
 
 @pytest.fixture(autouse=True)
@@ -392,12 +396,45 @@ def test_an_aborted_write_with_no_write_end_packet_is_logged(
     assert "no write-end packet" in caplog.text
 
 
+def test_a_write_with_the_adapter_not_addressed_says_so() -> None:
+    adapter, instrument, resource = opened()
+    # Commands that name another talker than the adapter.
+    resource._own_address = DEFAULT_ADDRESS + 1
+    with pytest.raises(AdapterError, match="0 of 4 bytes .* not addressed"):
+        resource.write("*RST")
+    assert instrument.heard == []
+    assert adapter.unread == 0
+
+
+def test_a_read_with_the_adapter_not_addressed_says_so() -> None:
+    adapter, instrument, resource = opened()
+    instrument.output.append(b"+1\n")
+    resource._own_address = DEFAULT_ADDRESS + 1
+    with pytest.raises(AdapterError, match="0x80 .the adapter is not addressed"):
+        resource.read()
+    assert adapter.unread == 0
+
+
+@pytest.mark.parametrize(
+    ("flags", "text"),
+    [
+        (0x10, "flags 0x10 (aborted)"),
+        (0x21, "flags 0x21 (EOI, count reached)"),
+        (0x50, "flags 0x50 (aborted, the adapter's addressing did not finish)"),
+        (0x88, "flags 0x88 (end character, the adapter is not addressed)"),
+        (0x02, "flags 0x02 (none known)"),
+    ],
+)
+def test_flags_are_named(flags: int, text: str) -> None:
+    assert agilent_82357._ending(flags) == text
+
+
 def test_read_ended_by_eoi() -> None:
     adapter, instrument, resource = opened()
     instrument.output.append(b"+1.5E+00\n")
     assert resource.read() == "+1.5E+00\n"
     assert adapter.commands == [TO_TALK]
-    assert adapter.reads == [(READ_CHUNK, 0x03, 0)]
+    assert adapter.reads == [(READ_CHUNK, NO_ADDRESS, 0)]
     assert adapter.register_writes[-2:] == [
         (AUXILIARY, STANDBY),
         (AUXILIARY, TAKE_CONTROL),
@@ -410,7 +447,7 @@ def test_read_ended_by_termination() -> None:
     resource.read_termination = "\r\n"
     instrument.output.append(b"one\r\ntwo\r\n")
     assert resource.read() == "one"
-    assert adapter.reads == [(READ_CHUNK, 0x07, ord("\n"))]
+    assert adapter.reads == [(READ_CHUNK, NO_ADDRESS | UNTIL_CHARACTER, ord("\n"))]
     assert resource.read() == "two"
 
 
@@ -429,7 +466,7 @@ def test_read_bytes() -> None:
     adapter, instrument, resource = opened()
     instrument.output.extend([b"#3", b"abcdef"])
     assert resource.read_bytes(5) == b"#3abc"
-    assert adapter.reads == [(5, 0x03, 0), (3, 0x03, 0)]
+    assert adapter.reads == [(5, NO_ADDRESS, 0), (3, NO_ADDRESS, 0)]
     assert resource.read_bytes(3) == b"def"
     assert resource.read_bytes(0) == b""
 
@@ -630,7 +667,7 @@ def test_read_stb_is_a_serial_poll() -> None:
     instrument.status_byte = REQUESTING_SERVICE | 0x10
     assert resource.read_stb() == REQUESTING_SERVICE | 0x10
     assert adapter.commands == [POLL, END_POLL]
-    assert adapter.reads == [(1, 0x03, 0)]
+    assert adapter.reads == [(1, NO_ADDRESS, 0)]
     assert adapter.sent == []
     assert not adapter.serial_poll and adapter.talker is None
     # The poll ended the request, and took none of the output.

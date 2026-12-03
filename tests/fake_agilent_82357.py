@@ -18,6 +18,7 @@ from ee_instruments.agilent_82357 import (
     ENDED_BY_CHARACTER,
     ENDED_BY_COUNT,
     ENDED_BY_EOI,
+    NOT_ADDRESSED,
     VENDOR_ID,
     Model,
     UsbDevice,
@@ -49,16 +50,18 @@ ATN = 0x20
 HARDWARE_AT_RESET = 0xA8
 # Flags of a bus write and of a bus read.
 WRITE_EOI = 0x01
+WRITE_SLOW = 0x04
 WRITE_ATN = 0x10
 READ_UNTIL_CHARACTER = 0x04
-# How a status reply begins: the state byte (a transfer has finished) and
-# the transfer's flags (its count was reached).
-STATUS_HEAD = bytes([0x01, ENDED_BY_COUNT])
-# An interrupt packet saying a write is complete.
-WRITE_COMPLETE = bytes([0x02, 0, 0, 0, 0, 0, 0, 0])
+# A status reply's state byte: a transfer has finished.
+FINISHED = 0x01
+# An interrupt packet's first byte saying a write ended; the flags follow.
+WRITE_ENDED = 0x02
+# The register holding the adapter's own address.
+OWN_ADDRESS = 4
 # The write-end packet of an aborted write, none of its bytes written, and
 # how long an interrupt transfer must wait to get it, ms.
-WRITE_ABORTED = bytes([0x02, ENDED_BY_ABORT, 0, 0, 0, 0, 0, 0])
+WRITE_ABORTED = bytes([WRITE_ENDED, ENDED_BY_ABORT, 0, 0, 0, 0, 0, 0])
 WRITE_END_WAIT_MS = 50
 # Bus commands.
 LISTEN = 0x20
@@ -113,6 +116,11 @@ class FakeAdapter:
     A read's reply that fills whole bulk packets (`packet` bytes each) is
     followed by a zero-length packet, which stays for the next bulk-in
     transfer unless this one asked for more than the reply.
+
+    As the firmware does, it sends data only after it saw its own talk
+    address, and reads only after its own listen address, in command bytes
+    written with the slow flag; otherwise the transfer ends at once with
+    NOT_ADDRESSED and nothing goes over the bus.
 
     `instruments` are on its bus by primary address.  A write to an address
     with no instrument never completes; aborted, it ends with a write-end
@@ -172,7 +180,12 @@ class FakeAdapter:
         self._pending: tuple[int, int, int] | None = None
         self._bulk_in: deque[bytes] = deque()
         self._interrupts: deque[bytes] = deque()
+        # Count and flags of the last write.
         self._written = 0
+        self._flags = 0
+        # The firmware's own note of being addressed to talk and to listen.
+        self.talking = False
+        self.listening = False
         self.late_part = 0
         # A write is on the bus and has not ended.
         self._writing = False
@@ -200,8 +213,8 @@ class FakeAdapter:
         assert (bmRequestType, bRequest) == (VENDOR_IN, TRANSFER)
         if wValue == STATUS:
             # Six bytes, however many are asked for.
-            assert data_or_wLength >= len(STATUS_HEAD) + 4
-            return STATUS_HEAD + self._written.to_bytes(4, "little")
+            assert data_or_wLength >= 6
+            return bytes([FINISHED, self._flags]) + self._written.to_bytes(4, "little")
         assert wValue == ABORT and data_or_wLength == 2
         self.aborts.append(wIndex)
         if self._writing:
@@ -246,6 +259,9 @@ class FakeAdapter:
             assert len(body) == 8
             self._pending = (int.from_bytes(body[3:7], "little"), body[2], body[7])
             self.reads.append(self._pending)
+            if not self.listening:
+                self._pending = None
+                self._bulk_in.append(bytes([NOT_ADDRESSED]))
         else:
             raise AssertionError(f"bulk command {command:#04x}")
         return len(data)
@@ -270,6 +286,13 @@ class FakeAdapter:
             self.commands.append(data)
             for code in data:
                 self._command(code)
+            if flags & WRITE_SLOW:
+                own = self.registers.get(OWN_ADDRESS)
+                self.talking = self.talker == own
+                self.listening = own in self.listeners
+        elif not self.talking:
+            self._end_write(0, NOT_ADDRESSED)
+            return
         else:
             assert not self.atn, "data with ATN"
             eoi = bool(flags & WRITE_EOI)
@@ -280,8 +303,13 @@ class FakeAdapter:
                 return
             for address in heard:
                 self.instruments[address].hear(data)
-        self._written = len(data)
-        self._interrupts.append(WRITE_COMPLETE)
+        self._end_write(len(data), ENDED_BY_COUNT)
+
+    def _end_write(self, written: int, flags: int) -> None:
+        self._written, self._flags = written, flags
+        self._interrupts.append(
+            bytes([WRITE_ENDED, flags]) + written.to_bytes(4, "little") + b"\0\0"
+        )
 
     def _command(self, code: int) -> None:
         if code == UNLISTEN:
