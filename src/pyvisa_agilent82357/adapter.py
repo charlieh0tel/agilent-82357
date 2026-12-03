@@ -129,7 +129,8 @@ or SIGTERM with no handler) leaves the adapter up, and the next bring-up
 resets the 9914, so that REN falls and rises and IFC pulses.  A Keithley
 2015 addressed at once after that took nothing for one 1.5 s timeout in
 22 of 46 trials, at times leaving -420 or -410; in none of 40 with a
-pause of 50 ms or more, and in none of 24 with the 100 ms.  The killed
+pause of 50 ms or more, and in none of 48 with the 100 ms, half on
+each model.  The killed
 process leaves nothing stale in the adapter (the status request and both
 IN endpoints read empty), and untalking after each read did not help.
 

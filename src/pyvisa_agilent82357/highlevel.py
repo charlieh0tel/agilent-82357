@@ -22,8 +22,8 @@ Not tried: an adapter that says the placeholder serial number; two
 adapters of one model; an adapter unplugged while open; a second
 instrument on a bus; the control_ren modes other than address_gtl,
 deassert and asrt; write and read on an INTFC, and its primary_address
-set; send_end false; a read ended by a termination character; Ctrl-C
-during a wait with an infinite timeout; SIGTERM.
+set; send_end false; Ctrl-C during a wait with an infinite timeout;
+SIGTERM.
 
 Boards.  The board number names an adapter.
 
