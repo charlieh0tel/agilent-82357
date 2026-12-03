@@ -156,7 +156,8 @@ class FakeAdapter:
     With `late_part`, a read's transfer times out with that many bytes of
     the message handed over and the adapter still reading: the rest comes
     at the abort.  With `ends_late`, a reply is whole but its transfer ends
-    only as it times out.  Either tells `elapse` the time that took, s.
+    only as it times out.  Either, and a transfer that times out, tells
+    `elapse` the time that took, s.
     With `gone_at_release`, the loader's request that lets the CPU run
     fails, the adapter having left the bus.  `serial` is its serial-number
     string, which it has only with its firmware.
@@ -442,6 +443,7 @@ class FakeAdapter:
             if self._interrupts:
                 return self._interrupts.popleft()
             if self._aborted_write is None or timeout < WRITE_END_WAIT_MS:
+                self._elapse(timeout)
                 raise timed_out()
             packet, self._aborted_write = self._aborted_write, None
             return packet
@@ -456,6 +458,7 @@ class FakeAdapter:
                 if self.ends_late:
                     self._elapse(timeout)
         if not self._bulk_in:
+            self._elapse(timeout)
             raise timed_out()
         assert len(self._bulk_in[0]) <= size_or_buffer
         reply = self._bulk_in.popleft()
