@@ -1,0 +1,33 @@
+Third-party material
+====================
+
+The documents in this directory are not part of this project, and the
+project's license does not apply to any of them.  Each document is the
+property of its copyright holder.  They are included for reference
+because they are the adapters' own documentation.  They are in no built
+distribution of the package.
+
+No license to any of this material is granted or implied by its
+presence here.
+
+  82357-90002.pdf            "Agilent 82357A USB/GPIB Interface
+                             Converter User's Guide", manual part number
+                             82357-90002, edition 4, November 2004, as
+                             keysight.com serves it (asset 9018-01500).
+                             The adapter agilent_82357 drives.
+                             SHA-256 cc01ddfed87db18d6f8cba959164de313ca93925c2b07d63e609309255cda8cb.
+  82357-90003.pdf            "Keysight 82357B USB/GPIB Interface User's
+                             Guide", manual part number 82357-90003,
+                             edition 11, July 2021, as keysight.com
+                             serves it (asset 9018-06142).  The adapter
+                             agilent_82357 drives.
+                             SHA-256 0028d55269ced8bfdb0d4622fdfb373423dc8c8b711c0da629a6cd0b3c1c53a3.
+  82357b-quick-start.pdf     "Keysight 82357B USB/GPIB Interface Quick
+                             Start Guide", as keysight.com serves it
+                             (asset 9018-06141).
+                             SHA-256 8f59812b6c2d50802e75813b0bbf27ad2ef6c8cba01dd708668fd2019c018e5d.
+
+The firmware of the adapters, which is not this project's either, is
+package data of pyvisa_agilent82357:
+`../../src/pyvisa_agilent82357/firmware/`, whose NOTICE has the source
+and checksums.
