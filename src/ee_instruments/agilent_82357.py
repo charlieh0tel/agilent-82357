@@ -9,7 +9,8 @@ takes it as it takes a pyvisa resource's.
 
 The adapter's USB side and protocol are pyvisa_agilent82357.adapter, whose
 docstring has the sources, what was tried on the adapters and what is
-still to check.
+still to check.  The command's `query` goes through the pyvisa backend,
+pyvisa_agilent82357.highlevel; Agilent82357 does not.
 """
 
 import argparse
@@ -23,6 +24,7 @@ from typing import Any, Self
 import pyvisa
 import usb.core
 from pyvisa.constants import StatusCode
+from pyvisa.resources import GPIBInstrument
 
 from ee_instruments.scpi import MS_PER_S
 from pyvisa_agilent82357.adapter import (
@@ -47,12 +49,15 @@ from pyvisa_agilent82357.adapter import (
     timeouts_as_visa,
     whole_ms,
 )
+from pyvisa_agilent82357.highlevel import BOARDS_VARIABLE
 
 logger = logging.getLogger(__name__)
 
 _RESOURCE_NAME = re.compile(r"GPIB(\d*)::(\d+)(?:::INSTR)?", re.IGNORECASE)
-# The one board there is.
+# The one board Agilent82357 has, and the command's default.
 _BOARD = 0
+# pyvisa's name for the backend, as a ResourceManager takes it.
+_BACKEND = "@agilent82357"
 
 
 def parse_resource_name(resource_name: str) -> int:
@@ -249,10 +254,14 @@ def _load_firmware(args: argparse.Namespace) -> int:
 
 
 def _query(args: argparse.Namespace) -> int:
-    with Agilent82357(args.firmware, model=args.model) as adapter:
-        resource = adapter.open_resource(
-            f"GPIB{_BOARD}::{args.address}::INSTR", timeout=args.timeout * MS_PER_S
+    manager = pyvisa.ResourceManager(_BACKEND)
+    try:
+        resource = manager.open_resource(
+            f"GPIB{args.board}::{args.address}::INSTR",
+            timeout=args.timeout * MS_PER_S,
+            write_termination="",
         )
+        assert isinstance(resource, GPIBInstrument)
         # A command nobody takes is a timeout too: no listener at the address.
         said = "taken"
         try:
@@ -263,11 +272,13 @@ def _query(args: argparse.Namespace) -> int:
             if error.error_code != StatusCode.error_timeout:
                 raise
             print(
-                f"address {args.address}: {args.command!r} not {said}"
-                f" in {args.timeout:g} s",
+                f"GPIB{args.board} address {args.address}: {args.command!r}"
+                f" not {said} in {args.timeout:g} s",
                 file=sys.stderr,
             )
             return 1
+    finally:
+        manager.close()
     return 0
 
 
@@ -285,7 +296,6 @@ def _add_model(verb: argparse.ArgumentParser) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="An Agilent 82357A or 82357B USB/GPIB adapter, by pyusb."
-        "  Tried on an 82357A and an 82357B, each with one instrument."
     )
     verbs = parser.add_subparsers(metavar="VERB", required=True)
     verb = verbs.add_parser("find", help="list the adapters and whether each is ready")
@@ -304,32 +314,44 @@ def main(argv: list[str] | None = None) -> int:
     verb.set_defaults(act=_load_firmware)
     verb = verbs.add_parser(
         "query",
-        help="send one command to one address and print the answer;"
+        help="send one command to one address and print the answer, through"
+        " the pyvisa backend; uploads firmware to every adapter without it,"
         " resets the bus (IFC), sends no device clear",
     )
     verb.add_argument("address", type=int, help="primary address")
     verb.add_argument("command")
     verb.add_argument(
-        "--firmware",
-        type=Path,
-        metavar="FILE",
-        help=f"for an adapter without firmware (default ${FIRMWARE_VARIABLE},"
-        " then the file the package comes with)",
+        "--board",
+        type=int,
+        default=_BOARD,
+        metavar="N",
+        help="which adapter: GPIB<N> of the pyvisa backend, which numbers the"
+        f" adapters by serial number, or as ${BOARDS_VARIABLE} says (default"
+        f" {_BOARD})",
     )
     verb.add_argument(
         "--timeout", type=float, default=10.0, metavar="S", help="default 10"
     )
-    _add_model(verb)
     verb.set_defaults(act=_query)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
         return int(args.act(args))
-    except (AdapterError, FirmwareNotFound, ValueError) as error:
+    except (
+        AdapterError,
+        FirmwareNotFound,
+        ValueError,
+        pyvisa.errors.VisaIOError,
+    ) as error:
         print(error, file=sys.stderr)
         return 1
     except usb.core.USBError as error:
         print(f"USB: {error} (README.md has the udev rule)", file=sys.stderr)
+        return 1
+    except OSError as error:
+        # pyvisa's, for a library it could not make: a malformed
+        # BOARDS_VARIABLE.
+        print(error, file=sys.stderr)
         return 1
 
 

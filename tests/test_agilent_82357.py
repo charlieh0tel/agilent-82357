@@ -2,6 +2,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from weakref import WeakValueDictionary
 
 import pytest
 import pyvisa
@@ -33,6 +34,7 @@ from fake_agilent_82357 import (
 )
 from fake_scpi import FakeResource
 from pyvisa.constants import StatusCode
+from pyvisa.highlevel import VisaLibraryBase
 
 from ee_instruments import agilent_82357
 from ee_instruments.agilent_82357 import (
@@ -43,6 +45,7 @@ from ee_instruments.agilent_82357 import (
 )
 from ee_instruments.scpi import MS_PER_S, Resource, ScpiInstrument
 from pyvisa_agilent82357 import adapter as adapter_module
+from pyvisa_agilent82357 import highlevel
 from pyvisa_agilent82357.adapter import (
     DEFAULT_ADDRESS,
     FIRMWARE_VARIABLE,
@@ -61,6 +64,7 @@ from pyvisa_agilent82357.adapter import (
     parse_intel_hex,
     ready_adapters,
 )
+from pyvisa_agilent82357.highlevel import BOARDS_VARIABLE
 
 # The instrument's primary address, and its resource.
 ADDRESS = 11
@@ -871,21 +875,40 @@ def test_main_load_firmware(
 def test_main_query(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    bus = FakeBus(MODEL_A)
+    bus = FakeBus(MODEL_A, serial="MY2")
     scpi = FakeResource(idn="HP8560E,002,H03")
     bus.instruments[ADDRESS] = scpi_on_gpib(scpi)
-    monkeypatch.setattr(agilent_82357, "LibusbBus", lambda: bus)
+    monkeypatch.setattr(highlevel, "LibusbBus", lambda: bus)
+    # pyvisa keeps one library for each library path.
+    monkeypatch.setattr(VisaLibraryBase, "_registry", WeakValueDictionary())
+    monkeypatch.delenv(BOARDS_VARIABLE, raising=False)
     assert main(["query", str(ADDRESS), "*IDN?"]) == 0
     assert capsys.readouterr().out == "HP8560E,002,H03\n"
+    assert scpi.written == ["*IDN?"]
     assert scpi.clears == 0
     assert bus.released == [bus.adapter]
     scpi.silent.add("ID?;")
     assert main(["query", "--timeout", "0.05", str(ADDRESS), "ID?;"]) == 1
-    assert "address 11: 'ID?;' not answered in 0.05 s" in capsys.readouterr().err
+    assert "GPIB0 address 11: 'ID?;' not answered in 0.05 s" in capsys.readouterr().err
     assert main(["query", "--timeout", "0.05", "5", "ID?;"]) == 1
-    assert "address 5: 'ID?;' not taken in 0.05 s" in capsys.readouterr().err
+    assert "GPIB0 address 5: 'ID?;' not taken in 0.05 s" in capsys.readouterr().err
     assert main(["query", "31", "*IDN?"]) == 1
     assert "primary address 31" in capsys.readouterr().err
+    assert main(["query", "--board", "1", str(ADDRESS), "*IDN?"]) == 1
+    assert "no adapter is GPIB1.  Found: GPIB0: 82357A" in capsys.readouterr().err
+    # A second adapter, with an earlier serial number, is board 0.
+    other = bus.add(MODEL_B, serial="MY1", ready=False)
+    other.instruments[ADDRESS] = scpi_on_gpib(FakeResource(idn="KEITHLEY,2015"))
+    assert main(["query", str(ADDRESS), "*IDN?"]) == 0
+    assert capsys.readouterr().out == "KEITHLEY,2015\n"
+    assert main(["query", "--board", "1", str(ADDRESS), "*IDN?"]) == 0
+    assert capsys.readouterr().out == "HP8560E,002,H03\n"
+    monkeypatch.setenv(BOARDS_VARIABLE, "GPIB5=MY2")
+    assert main(["query", "--board", "5", str(ADDRESS), "*IDN?"]) == 0
+    assert capsys.readouterr().out == "HP8560E,002,H03\n"
+    monkeypatch.setenv(BOARDS_VARIABLE, "MY2")
+    assert main(["query", str(ADDRESS), "*IDN?"]) == 1
+    assert "'MY2' is not a board assignment" in capsys.readouterr().err
 
 
 def test_write_raw_sends_bytes_as_they_are_with_no_termination() -> None:
