@@ -1,9 +1,13 @@
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 import pyvisa
+import usb.core
 from fake_agilent_82357 import (
+    ABORT,
     AUXILIARY,
     FIRST_ADDRESS,
     HARDWARE,
@@ -471,6 +475,71 @@ def test_a_whole_reply_whose_transfer_ends_late_is_taken(clock: Clock) -> None:
     # Nothing was left to abort: asked to flush, then aborted outright.
     assert adapter.aborts == [FLUSH, 0]
     assert adapter.register_writes[-1] == (AUXILIARY, TAKE_CONTROL)
+
+
+def test_an_abort_that_fails_does_not_hide_the_timeout(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, _, resource = opened()
+
+    control = adapter.ctrl_transfer
+
+    def no_abort(*args: Any) -> Any:
+        if args[2] == ABORT:
+            raise usb.core.USBError("Pipe error")
+        return control(*args)
+
+    monkeypatch.setattr(adapter, "ctrl_transfer", no_abort)
+    with pytest.raises(pyvisa.errors.VisaIOError) as raised:
+        resource.read()
+    assert raised.value.error_code == StatusCode.error_timeout
+    assert "recovery after a timeout failed" in caplog.text
+    # No instrument is there, so the write never completes.
+    resource.address = ADDRESS + 1
+    with pytest.raises(pyvisa.errors.VisaIOError) as raised:
+        resource.write("to nobody listening")
+    assert raised.value.error_code == StatusCode.error_timeout
+
+
+@pytest.mark.parametrize(
+    "act",
+    [
+        lambda r: r.write("X"),
+        lambda r: r.read(),
+        lambda r: r.read_bytes(1),
+        lambda r: r.clear(),
+        lambda r: r.read_stb(),
+    ],
+)
+def test_a_register_command_that_times_out_is_pyvisa_s_timeout(
+    monkeypatch: pytest.MonkeyPatch, act: Callable[[GpibResource], object]
+) -> None:
+    adapter, _, resource = opened()
+
+    def no_bulk_out(*args: object, **kwargs: object) -> int:
+        raise usb.core.USBTimeoutError("timed out")
+
+    monkeypatch.setattr(adapter, "write", no_bulk_out)
+    with pytest.raises(pyvisa.errors.VisaIOError) as raised:
+        act(resource)
+    assert raised.value.error_code == StatusCode.error_timeout
+
+
+def test_a_bring_up_that_fails_gives_up_the_device(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bus = FakeBus(MODEL_A)
+
+    def no_bulk_out(*args: object, **kwargs: object) -> int:
+        raise usb.core.USBError("Pipe error")
+
+    monkeypatch.setattr(bus.adapter, "write", no_bulk_out)
+    manager = Agilent82357(bus=bus)
+    with pytest.raises(usb.core.USBError):
+        manager.open_resource(RESOURCE)
+    assert bus.claimed == bus.released == [bus.adapter]
+    monkeypatch.undo()
+    assert manager.open_resource(RESOURCE).address == ADDRESS
 
 
 def test_read_timeout_with_no_abort_reply(monkeypatch: pytest.MonkeyPatch) -> None:

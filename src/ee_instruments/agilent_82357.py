@@ -69,6 +69,11 @@ as it times out is aborted too, and is a timeout if the adapter was still
 reading.  A timed-out read or write raises
 pyvisa.errors.VisaIOError with StatusCode.error_timeout, which is what a
 pyvisa resource raises, so MessageInstrument.read() raises TimeoutError.
+So does any other USB transfer of a resource's that times out (a register
+command, a read's request), and scpi's settle() takes it as it takes a
+pyvisa resource's.  An abort that itself fails after a timeout is logged,
+and the timeout is what is raised.  Any other USB error (the adapter
+unplugged, a stalled endpoint) is raised as pyusb's usb.core.USBError.
 Every wait is bounded: a timeout that is not a finite positive number is
 refused.
 
@@ -127,7 +132,8 @@ import os
 import re
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -677,6 +683,15 @@ def _timeout() -> pyvisa.errors.VisaIOError:
     return pyvisa.errors.VisaIOError(StatusCode.error_timeout)
 
 
+@contextmanager
+def _timeouts_as_visa() -> Iterator[None]:
+    """A USB transfer within that times out raises pyvisa's timeout."""
+    try:
+        yield
+    except usb.core.USBTimeoutError as error:
+        raise _timeout() from error
+
+
 def _whole_ms(timeout_ms: float) -> int:
     """A timeout for a USB transfer, where 0 would be no timeout."""
     if not math.isfinite(timeout_ms) or timeout_ms <= 0:
@@ -772,6 +787,15 @@ class _Link:
         if reply[1] != _NO_ERROR and not (flush and reply[1] == _FLUSHING):
             raise AdapterError(f"abort: {_error_name(reply[1])}")
 
+    @contextmanager
+    def _recovering(self) -> Iterator[None]:
+        """What is done within after a transfer timed out: if it fails
+        too, that is logged, and the timeout is still what is raised."""
+        try:
+            yield
+        except (AdapterError, usb.core.USBError) as error:
+            logger.warning("recovery after a timeout failed: %s", error)
+
     def _drain_interrupts(self) -> None:
         try:
             while True:
@@ -805,8 +829,9 @@ class _Link:
                 done = bool(len(packet) and packet[0] & _WRITE_COMPLETE)
         except usb.core.USBTimeoutError as error:
             logger.debug("write of %d bytes timed out; aborting", len(data))
-            self.abort(flush=False)
-            self._drain_interrupts()
+            with self._recovering():
+                self.abort(flush=False)
+                self._drain_interrupts()
             raise _timeout() from error
         status = bytes(
             self.device.ctrl_transfer(
@@ -853,8 +878,9 @@ class _Link:
         try:
             reply = bytes(self.device.read(BULK_IN, count + 1, timeout_ms))
         except usb.core.USBTimeoutError as error:
-            self._abandon_read(count)
-            self.auxiliary(_TAKE_CONTROL)
+            with self._recovering():
+                self._abandon_read(count)
+                self.auxiliary(_TAKE_CONTROL)
             raise _timeout() from error
         # pyusb raises nothing for a transfer that timed out with bytes in
         # hand; they are the whole reply only if no read is left to abort.
@@ -934,11 +960,16 @@ class GpibResource:
         link, timeout_ms = self._open()
         if not message:
             return 0
-        self._listen(link, timeout_ms)
-        link.send(message, timeout_ms)
+        with _timeouts_as_visa():
+            self._listen(link, timeout_ms)
+            link.send(message, timeout_ms)
         return len(message)
 
     def read(self) -> str:
+        with _timeouts_as_visa():
+            return self._read()
+
+    def _read(self) -> str:
         link, timeout_ms = self._open()
         ending = self.read_termination.encode(self.encoding)
         self._talk(link, timeout_ms)
@@ -958,6 +989,10 @@ class GpibResource:
         return bytes(message).removesuffix(ending).decode(self.encoding)
 
     def read_bytes(self, count: int) -> bytes:
+        with _timeouts_as_visa():
+            return self._read_bytes(count)
+
+    def _read_bytes(self, count: int) -> bytes:
         link, timeout_ms = self._open()
         self._talk(link, timeout_ms)
         taken = bytearray()
@@ -973,7 +1008,8 @@ class GpibResource:
 
     def clear(self) -> None:
         link, timeout_ms = self._open()
-        self._listen(link, timeout_ms, _SELECTED_DEVICE_CLEAR)
+        with _timeouts_as_visa():
+            self._listen(link, timeout_ms, _SELECTED_DEVICE_CLEAR)
 
     def read_stb(self) -> int:
         """The status byte, by an IEEE 488.1 serial poll: unlisten, the
@@ -981,6 +1017,10 @@ class GpibResource:
         one byte read; serial poll disable and untalk, sent also when the
         read fails.  Bit 6 (0x40) is set if the instrument was requesting
         service, and the poll ends the request."""
+        with _timeouts_as_visa():
+            return self._read_stb()
+
+    def _read_stb(self) -> int:
         link, timeout_ms = self._open()
         link.command(
             bytes(
@@ -1040,9 +1080,13 @@ class Agilent82357:
     def _started(self) -> _Link:
         if self._link is None:
             found = load_firmware(self.firmware, bus=self._bus)
-            self._bus.claim(found.device)
-            link = _Link(found.device, found.model)
-            link.start(self.address)
+            with ExitStack() as stack:
+                # Given up again if the bring-up fails.
+                stack.callback(self._bus.release, found.device)
+                self._bus.claim(found.device)
+                link = _Link(found.device, found.model)
+                link.start(self.address)
+                stack.pop_all()
             logger.info("%s: system controller at address %d", found, self.address)
             self._link = link
         return self._link
