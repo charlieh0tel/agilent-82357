@@ -1,0 +1,34 @@
+# target-version must be set explicitly: ruff only infers it from
+# project.requires-python when the config lives in pyproject.toml itself, not
+# from a standalone ruff.toml. Keep in sync with pyproject.toml.
+target-version = "py311"
+line-length = 88
+
+[lint]
+# Selected explicitly rather than relying on ruff's defaults, so a ruff upgrade
+# changes the enforced rule set only when this list changes.
+select = [
+    "E",     # pycodestyle errors
+    "W",     # pycodestyle warnings
+    "F",     # pyflakes
+    "I",     # import sorting
+    "UP",    # pyupgrade
+    "B",     # bugbear
+    "C4",    # comprehensions
+    "SIM",   # simplify
+    "PIE",   # misc lints
+    "PERF",  # perflint
+    "DTZ",   # naive datetimes
+    "EXE",   # shebang/executable-bit consistency
+    "ISC",   # implicit str concat
+    "FA",    # future annotations
+    "FLY",   # static str join
+    "G",     # logging format
+    "LOG",   # logging misuse
+    "BLE",   # blind except
+    "PLC",   # pylint conventions
+    "PLE",   # pylint errors
+]
+
+# The same rule set as ee-instruments', which has why the others are not
+# selected.

@@ -1,24 +1,24 @@
-"""The agilent_82357 command, on the fake adapter."""
+"""The agilent_82357 command (pyvisa_agilent82357.cli), on the fake
+adapter."""
 
+import runpy
 from pathlib import Path
 from weakref import WeakValueDictionary
 
 import pytest
-from fake_agilent_82357 import FIRST_ADDRESS, FIRST_SERIAL, FakeBus
-from fake_scpi import FakeResource
-from pyvisa.highlevel import VisaLibraryBase
-from test_drivers_on_agilent82357 import on_gpib
+from fake_agilent_82357 import FIRST_ADDRESS, FIRST_SERIAL, FakeBus, FakeInstrument
+from pyvisa.highlevel import VisaLibraryBase, get_wrapper_class
 
-from ee_instruments.agilent_82357 import main
+from pyvisa_agilent82357 import WRAPPER_CLASS, highlevel
 from pyvisa_agilent82357 import adapter as adapter_module
-from pyvisa_agilent82357 import highlevel
 from pyvisa_agilent82357.adapter import (
     FIRMWARE_VARIABLE,
     MODEL_A,
     MODEL_B,
     PLACEHOLDER_SERIAL,
 )
-from pyvisa_agilent82357.highlevel import BOARDS_VARIABLE
+from pyvisa_agilent82357.cli import main
+from pyvisa_agilent82357.highlevel import BACKEND, BOARDS_VARIABLE
 
 # The instrument's primary address.
 ADDRESS = 11
@@ -27,6 +27,14 @@ PLACEHOLDER = "(the firmware's placeholder)"
 AT_PORT_3 = "USB bus 1 port 3 address 7"
 # Two data records and the end, as a firmware file.
 FIRMWARE = ":03000000020B2FC1\n:0400100001020304E2\n:00000001FF\n"
+
+
+def identified(idn: str, silent: set[bytes]) -> FakeInstrument:
+    """An instrument that answers `idn`, a line feed after it, to every
+    message it hears but those in `silent`."""
+    return FakeInstrument(
+        lambda heard: None if heard in silent else idn.encode() + b"\n"
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -131,18 +139,19 @@ def test_main_query(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     bus = FakeBus(MODEL_A, serial="MY2")
-    scpi = FakeResource(idn="HP8560E,002,H03")
-    bus.instruments[ADDRESS] = on_gpib(scpi, b"")
+    # Messages the instruments do not answer.
+    silent: set[bytes] = set()
+    instrument = bus.instruments[ADDRESS] = identified("HP8560E,002,H03", silent)
     monkeypatch.setattr(highlevel, "LibusbBus", lambda: bus)
     # pyvisa keeps one library for each library path.
     monkeypatch.setattr(VisaLibraryBase, "_registry", WeakValueDictionary())
     monkeypatch.delenv(BOARDS_VARIABLE, raising=False)
     assert main(["query", str(ADDRESS), "*IDN?"]) == 0
     assert capsys.readouterr().out == "HP8560E,002,H03\n"
-    assert scpi.written == ["*IDN?"]
-    assert scpi.clears == 0
+    assert instrument.heard == [b"*IDN?"]
+    assert instrument.clears == 0
     assert bus.released == [bus.adapter]
-    scpi.silent.add("ID?;")
+    silent.add(b"ID?;")
     assert main(["query", "--timeout", "0.05", str(ADDRESS), "ID?;"]) == 1
     assert "GPIB0 address 11: 'ID?;' not answered in 0.05 s" in capsys.readouterr().err
     assert main(["query", "--timeout", "0.05", "5", "ID?;"]) == 1
@@ -153,7 +162,7 @@ def test_main_query(
     assert "no adapter is GPIB1.  Found: GPIB0: 82357A" in capsys.readouterr().err
     # A second adapter, with an earlier serial number, is board 0.
     other = bus.add(MODEL_B, serial="MY1", ready=False)
-    other.instruments[ADDRESS] = on_gpib(FakeResource(idn="KEITHLEY,2015"), b"")
+    other.instruments[ADDRESS] = identified("KEITHLEY,2015", silent)
     assert main(["query", str(ADDRESS), "*IDN?"]) == 0
     assert capsys.readouterr().out == "KEITHLEY,2015\n"
     assert main(["query", "--board", "1", str(ADDRESS), "*IDN?"]) == 0
@@ -176,3 +185,17 @@ def test_main_query(
     monkeypatch.setenv(BOARDS_VARIABLE, "MY2")
     assert main(["query", str(ADDRESS), "*IDN?"]) == 1
     assert "'MY2' is not a board assignment" in capsys.readouterr().err
+
+
+def test_python_m_runs_the_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("sys.argv", ["pyvisa_agilent82357", "--help"])
+    with pytest.raises(SystemExit) as exit_:
+        runpy.run_module("pyvisa_agilent82357", run_name="__main__")
+    assert exit_.value.code == 0
+    assert "load-firmware" in capsys.readouterr().out
+
+
+def test_backend_is_the_name_pyvisa_finds_the_package_by() -> None:
+    assert get_wrapper_class(BACKEND.removeprefix("@")) is WRAPPER_CLASS

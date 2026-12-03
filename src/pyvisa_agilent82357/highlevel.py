@@ -185,6 +185,8 @@ from pyvisa_agilent82357.adapter import (
 
 logger = logging.getLogger(__name__)
 
+# pyvisa's name for this backend, as a ResourceManager takes it.
+BACKEND = "@agilent82357"
 # Names each board's serial number when the ResourceManager argument has
 # nothing before `@`.
 BOARDS_VARIABLE = "AGILENT_82357_BOARDS"

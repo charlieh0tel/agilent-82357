@@ -1,12 +1,11 @@
 """Agilent 82357A and 82357B USB/GPIB adapters from the command line: find
 them, upload their firmware, send one command to an instrument.
 
-A driver is given pyvisa's resource manager for the adapters' backend,
-pyvisa_agilent82357: `HP8560E(pyvisa.ResourceManager("@agilent82357"),
-"GPIB0::11::INSTR")`.  The command's `query` goes through it too.  The
-adapter's USB side and protocol are pyvisa_agilent82357.adapter, whose
-docstring has the sources, what was tried on the adapters and what is
-still to check.
+The command is `agilent_82357`, and `python -m pyvisa_agilent82357`.  Its
+`query` goes through the pyvisa backend (highlevel), as a program does
+with `pyvisa.ResourceManager("@agilent82357")`.  The adapter's USB side
+and protocol are adapter, whose docstring has the sources, what was tried
+on the adapters and what is still to check.
 """
 
 import argparse
@@ -19,16 +18,16 @@ import usb.core
 from pyvisa.constants import StatusCode
 from pyvisa.resources import GPIBInstrument
 
-from ee_instruments.scpi import AGILENT_82357_BACKEND, MS_PER_S
 from pyvisa_agilent82357.adapter import (
     FIRMWARE_VARIABLE,
+    MS_PER_S,
     AdapterError,
     FirmwareNotFound,
     State,
     find_adapters,
     ready_adapters,
 )
-from pyvisa_agilent82357.highlevel import BOARDS_VARIABLE, number_boards
+from pyvisa_agilent82357.highlevel import BACKEND, BOARDS_VARIABLE, number_boards
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +87,7 @@ def _query(args: argparse.Namespace) -> int:
         # The adapter of that serial number as the one board there is.
         board, where = _BOARD, f"serial {args.serial}"
         boards = f"GPIB{_BOARD}={args.serial}"
-    manager = pyvisa.ResourceManager(boards + AGILENT_82357_BACKEND)
+    manager = pyvisa.ResourceManager(boards + BACKEND)
     try:
         resource = manager.open_resource(
             f"GPIB{board}::{args.address}::INSTR",
