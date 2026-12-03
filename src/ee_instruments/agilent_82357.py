@@ -106,10 +106,12 @@ To check on a real adapter, none of it tried:
   detached here.
 """
 
+import argparse
 import logging
 import math
 import os
 import re
+import sys
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -1004,3 +1006,86 @@ class Agilent82357:
                 link.idle()
             finally:
                 self._bus.release(link.device)
+
+
+def _find(args: argparse.Namespace) -> int:
+    found = find_adapters()
+    for adapter in found:
+        print(adapter)
+    if not found:
+        print("no 82357A or 82357B found", file=sys.stderr)
+    return 0 if found else 1
+
+
+def _load_firmware(args: argparse.Namespace) -> int:
+    print(load_firmware(args.file))
+    return 0
+
+
+def _query(args: argparse.Namespace) -> int:
+    with Agilent82357(args.firmware) as adapter:
+        resource = adapter.open_resource(
+            f"GPIB{_BOARD}::{args.address}::INSTR", timeout=args.timeout * MS_PER_S
+        )
+        resource.write(args.command)
+        try:
+            print(resource.read().strip())
+        except pyvisa.errors.VisaIOError as error:
+            if error.error_code != StatusCode.error_timeout:
+                raise
+            print(
+                f"address {args.address}: no answer to {args.command!r}"
+                f" in {args.timeout:g} s",
+                file=sys.stderr,
+            )
+            return 1
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="An Agilent 82357A or 82357B USB/GPIB adapter, by pyusb."
+        "  Not tried on hardware."
+    )
+    verbs = parser.add_subparsers(metavar="VERB", required=True)
+    verb = verbs.add_parser("find", help="list the adapters and whether each is ready")
+    verb.set_defaults(act=_find)
+    verb = verbs.add_parser(
+        "load-firmware", help="upload the firmware to an adapter that has none"
+    )
+    verb.add_argument(
+        "file", type=Path, help=f"Intel HEX file, or its directory; {FIRMWARE_SOURCE}"
+    )
+    verb.set_defaults(act=_load_firmware)
+    verb = verbs.add_parser(
+        "query",
+        help="send one command to one address and print the answer;"
+        " resets the bus (IFC), sends no device clear",
+    )
+    verb.add_argument("address", type=int, help="primary address")
+    verb.add_argument("command")
+    verb.add_argument(
+        "--firmware",
+        type=Path,
+        metavar="FILE",
+        help=f"for an adapter without firmware (default ${FIRMWARE_VARIABLE},"
+        f" then {FIRMWARE_DIRS[0]})",
+    )
+    verb.add_argument(
+        "--timeout", type=float, default=10.0, metavar="S", help="default 10"
+    )
+    verb.set_defaults(act=_query)
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    try:
+        return int(args.act(args))
+    except (AdapterError, FirmwareNotFound, ValueError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    except usb.core.USBError as error:
+        print(f"USB: {error} (README.md has the udev rule)", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
