@@ -52,6 +52,7 @@ from pyvisa_agilent82357.adapter import (
     PLACEHOLDER_SERIAL,
     READ_CHUNK,
     AdapterError,
+    Deadline,
     FirmwareNotFound,
     FoundAdapter,
     HexRecord,
@@ -156,8 +157,10 @@ def started(
 
 def read_message(link: Link) -> bytes:
     """Address the instrument to talk and read to EOI."""
-    link.talk(ADDRESS, timeout_s=TIMEOUT_S)
-    data, ended = link.receive(READ_CHUNK, end_character=None, timeout_s=TIMEOUT_S)
+    link.talk(ADDRESS, deadline=Deadline.after(TIMEOUT_S))
+    data, ended = link.receive(
+        READ_CHUNK, end_character=None, deadline=Deadline.after(TIMEOUT_S)
+    )
     assert ended & ENDED_BY_EOI
     return data
 
@@ -564,8 +567,8 @@ def test_a_running_bit_read_from_a_9914_in_reset_does_not_stop_the_bring_up(
     assert "untalk and unlisten failed: ATN not asserted" in caplog.text
     assert not [r for r in caplog.records if r.levelno > logging.DEBUG]
     assert len(adapter.commands) == commands
-    link.listen(ADDRESS, timeout_s=TIMEOUT_S)
-    link.send(b"*RST", timeout_s=TIMEOUT_S)
+    link.listen(ADDRESS, deadline=Deadline.after(TIMEOUT_S))
+    link.send(b"*RST", deadline=Deadline.after(TIMEOUT_S))
     assert instrument.heard == [b"*RST"]
     assert adapter.unread == 0
 
@@ -591,8 +594,8 @@ def test_the_bring_up_ends_with_a_pause_before_anyone_is_addressed(
     link.start(DEFAULT_ADDRESS)
     brought_up = len(adapter.register_writes)
     assert adapter.register_writes[-1] == (AUXILIARY, REN_ON)
-    link.listen(ADDRESS, timeout_s=TIMEOUT_S)
-    link.send(b"*RST", timeout_s=TIMEOUT_S)
+    link.listen(ADDRESS, deadline=Deadline.after(TIMEOUT_S))
+    link.send(b"*RST", deadline=Deadline.after(TIMEOUT_S))
     # IFC is held, and then the pause, after REN and before any command.
     assert sleeps == [(0.001, brought_up - 2, 0), (0.1, brought_up, 0)]
 
@@ -875,6 +878,38 @@ def test_read_stb_that_times_out_still_ends_the_poll() -> None:
     assert adapter.aborts == [FLUSH]
     assert not adapter.serial_poll
     assert adapter.unread == 0
+
+
+def test_read_stb_that_times_out_ends_the_poll_in_its_own_time(clock: Clock) -> None:
+    adapter, _, resource = opened()
+    adapter.elapse = clock.elapse
+    adapter.instruments[ADDRESS + 1] = adapter.instruments.pop(ADDRESS)
+    with pytest.raises(pyvisa.errors.VisaIOError):
+        resource.read_stb()
+    # The read used up the VISA timeout; the poll was still ended, its
+    # write not aborted.
+    assert adapter.commands == [POLL, END_POLL]
+    assert adapter.aborts == [FLUSH]
+    assert not adapter.serial_poll
+
+
+def test_a_deadline_is_whole_ms_left_rounded_up(clock: Clock) -> None:
+    deadline = Deadline.after(1.0)
+    assert deadline.left_ms() == 1000
+    assert not deadline.passed()
+    clock.elapse(0.0005)
+    assert deadline.left_ms() == 1000
+    clock.elapse(0.9990)
+    assert deadline.left_ms() == 1
+    assert not deadline.passed()
+
+
+def test_a_deadline_passed_still_leaves_1_ms(clock: Clock) -> None:
+    deadline = Deadline.after(0.001)
+    clock.elapse(0.002)
+    assert deadline.passed()
+    # 0 ms to libusb is no timeout.
+    assert deadline.left_ms() == 1
 
 
 def test_adapter_error_code() -> None:

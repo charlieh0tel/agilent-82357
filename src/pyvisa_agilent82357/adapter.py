@@ -881,9 +881,30 @@ def _reply_size(count: int) -> int:
     return ((count + 1) // REPLY_BLOCK + 1) * REPLY_BLOCK
 
 
-def _whole_ms(timeout_s: float) -> int:
-    """A timeout as a USB transfer takes it, in whole milliseconds."""
-    return round(timeout_s * MS_PER_S)
+@dataclass(frozen=True)
+class Deadline:
+    """When an operation is to be done by."""
+
+    # On time.monotonic()'s clock.
+    at: float
+
+    @classmethod
+    def after(cls, timeout_s: float) -> "Deadline":
+        return cls(time.monotonic() + timeout_s)
+
+    def passed(self) -> bool:
+        return time.monotonic() >= self.at
+
+    def left_ms(self) -> int:
+        """What is left, as a USB transfer takes a timeout: whole ms,
+        rounded up, and at least 1, since 0 to libusb is none."""
+        return max(math.ceil((self.at - time.monotonic()) * MS_PER_S), 1)
+
+
+def _unaddress_deadline() -> Deadline:
+    """For the bus commands that leave nobody addressed after an
+    operation, which have their own time even if it timed out."""
+    return Deadline.after(UNADDRESS_TIMEOUT_MS / MS_PER_S)
 
 
 def describe_ending(flags: int) -> str:
@@ -990,9 +1011,7 @@ class Link:
         does a 9914 in reset.  What follows resets the 9914 in any
         case."""
         try:
-            self.command(
-                bytes([UNTALK, UNLISTEN]), timeout_s=UNADDRESS_TIMEOUT_MS / MS_PER_S
-            )
+            self.command(bytes([UNTALK, UNLISTEN]), deadline=_unaddress_deadline())
         except (AdapterError, pyvisa.errors.VisaIOError, usb.core.USBError) as error:
             logger.debug("untalk and unlisten failed: %s", error)
 
@@ -1032,16 +1051,16 @@ class Link:
         except (AdapterError, usb.core.USBError) as error:
             logger.warning("recovery after a timeout failed: %s", error)
 
-    def _write_ended(self, timeout_ms: int) -> None:
+    def _write_ended(self, deadline: Deadline) -> None:
         """Read interrupt packets until one says a write ended.  Raises
-        usb.core.USBTimeoutError if none does within the timeout."""
-        deadline = time.monotonic() + timeout_ms / MS_PER_S
+        usb.core.USBTimeoutError if none does by the deadline."""
         done = False
         while not done:
-            left_ms = math.ceil((deadline - time.monotonic()) * MS_PER_S)
-            if left_ms <= 0:
+            if deadline.passed():
                 raise usb.core.USBTimeoutError("no write completion")
-            packet = self.device.read(self.model.interrupt_in, _INTERRUPT_SIZE, left_ms)
+            packet = self.device.read(
+                self.model.interrupt_in, _INTERRUPT_SIZE, deadline.left_ms()
+            )
             done = bool(len(packet) and packet[0] & _WRITE_COMPLETE)
 
     def _take_write_end(self) -> None:
@@ -1050,11 +1069,11 @@ class Link:
         own.  Logged if none comes: the adapter may never have had the
         write."""
         try:
-            self._write_ended(WRITE_END_TIMEOUT_MS)
+            self._write_ended(Deadline.after(WRITE_END_TIMEOUT_MS / MS_PER_S))
         except usb.core.USBTimeoutError:
             logger.warning("no write-end packet after an aborted write")
 
-    def _put(self, data: bytes, flags: int, timeout_ms: int) -> None:
+    def _put(self, data: bytes, flags: int, deadline: Deadline) -> None:
         """Bytes onto the bus; returns once the adapter says all are out.
         A timeout aborts the write and raises pyvisa's timeout."""
         request = (
@@ -1063,10 +1082,8 @@ class Link:
             + data
         )
         try:
-            deadline = time.monotonic() + timeout_ms / MS_PER_S
-            self.device.write(self.model.bulk_out, request, timeout_ms)
-            left_ms = math.ceil((deadline - time.monotonic()) * MS_PER_S)
-            self._write_ended(left_ms)
+            self.device.write(self.model.bulk_out, request, deadline.left_ms())
+            self._write_ended(deadline)
         except usb.core.USBTimeoutError as error:
             logger.debug("write of %d bytes timed out; aborting", len(data))
             with self._recovering():
@@ -1086,7 +1103,7 @@ class Link:
                 f" {describe_ending(status[_STATUS_FLAGS])}"
             )
 
-    def command(self, codes: bytes, *, timeout_s: float) -> None:
+    def command(self, codes: bytes, *, deadline: Deadline) -> None:
         """Bus commands, with ATN."""
         self.auxiliary(_TAKE_CONTROL)
         for _ in range(ATN_POLLS):
@@ -1094,40 +1111,43 @@ class Link:
                 break
         else:
             raise AdapterError("ATN not asserted after taking control")
-        self._put(codes, _WRITE_ATN | _WRITE_SLOW, _whole_ms(timeout_s))
+        self._put(codes, _WRITE_ATN | _WRITE_SLOW, deadline)
 
-    def listen(self, address: int, *more: int, timeout_s: float) -> None:
+    def listen(self, address: int, *more: int, deadline: Deadline) -> None:
         """Address the instrument at `address` to listen and the adapter
         to talk, then send the bus commands `more`."""
         self.command(
             bytes([UNLISTEN, TALK | self.address, LISTEN | address, *more]),
-            timeout_s=timeout_s,
+            deadline=deadline,
         )
 
-    def talk(self, address: int, *, timeout_s: float) -> None:
+    def talk(self, address: int, *, deadline: Deadline) -> None:
         """Address the instrument at `address` to talk and the adapter to
         listen."""
         self.command(
             bytes([UNLISTEN, LISTEN | self.address, TALK | address]),
-            timeout_s=timeout_s,
+            deadline=deadline,
         )
 
-    def serial_poll(self, address: int, *, timeout_s: float) -> int:
+    def serial_poll(self, address: int, *, deadline: Deadline) -> int:
         """The status byte of the instrument at `address`, by an IEEE 488.1
         serial poll: unlisten, the adapter to listen, serial poll enable
         and the instrument to talk; one byte read; serial poll disable and
-        untalk, sent also when the read fails.  Bit 6 (0x40) is set if the
+        untalk, sent also when the read fails, and in a time of their own
+        (UNADDRESS_TIMEOUT_MS).  Bit 6 (0x40) is set if the
         instrument was requesting service, and the poll ends the request."""
         self.command(
             bytes(
                 [UNLISTEN, LISTEN | self.address, SERIAL_POLL_ENABLE, TALK | address]
             ),
-            timeout_s=timeout_s,
+            deadline=deadline,
         )
         try:
-            data, ended = self.receive(1, end_character=None, timeout_s=timeout_s)
+            data, ended = self.receive(1, end_character=None, deadline=deadline)
         finally:
-            self.command(bytes([SERIAL_POLL_DISABLE, UNTALK]), timeout_s=timeout_s)
+            self.command(
+                bytes([SERIAL_POLL_DISABLE, UNTALK]), deadline=_unaddress_deadline()
+            )
         if len(data) != 1:
             raise AdapterError(
                 f"GPIB address {address}: a serial poll read {len(data)}"
@@ -1135,14 +1155,14 @@ class Link:
             )
         return data[0]
 
-    def send(self, data: bytes, *, timeout_s: float, eoi: bool = True) -> None:
+    def send(self, data: bytes, *, deadline: Deadline, eoi: bool = True) -> None:
         """Data to the addressed listeners, EOI with the last byte unless
         `eoi` is false."""
         self.auxiliary(_STANDBY)
-        self._put(data, _WRITE_EOI if eoi else 0, _whole_ms(timeout_s))
+        self._put(data, _WRITE_EOI if eoi else 0, deadline)
 
     def receive(
-        self, count: int, *, end_character: int | None, timeout_s: float
+        self, count: int, *, end_character: int | None, deadline: Deadline
     ) -> tuple[bytes, int]:
         """Up to `count` bytes from the addressed talker, until EOI or
         `end_character`, and what ended them (ENDED_BY_*).  A timeout
@@ -1157,11 +1177,11 @@ class Link:
             + bytes([end_character or 0])
         )
         self.auxiliary(_STANDBY)
-        timeout_ms = _whole_ms(timeout_s)
-        self.device.write(self.model.bulk_out, request, timeout_ms)
-        deadline = time.monotonic() + timeout_s
+        self.device.write(self.model.bulk_out, request, deadline.left_ms())
         try:
-            reply = bytes(self.device.read(BULK_IN, _reply_size(count), timeout_ms))
+            reply = bytes(
+                self.device.read(BULK_IN, _reply_size(count), deadline.left_ms())
+            )
         except usb.core.USBTimeoutError as error:
             with self._recovering():
                 self._abandon_read(count)
@@ -1169,7 +1189,7 @@ class Link:
             raise _timeout() from error
         # pyusb raises nothing for a transfer that timed out with bytes in
         # hand; they are the whole reply only if no read is left to abort.
-        if time.monotonic() >= deadline and self._abandon_read(count):
+        if deadline.passed() and self._abandon_read(count):
             self.auxiliary(_TAKE_CONTROL)
             raise _timeout()
         # The reference takes control after every read, for the 9914's

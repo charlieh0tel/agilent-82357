@@ -98,8 +98,11 @@ What each call sends, `own` being the adapter's address:
   and read: as an INSTR's, with no addressing.
 - INTFC primary_address: the adapter's own address, which may be set.
 
-Timeouts.  `timeout` bounds each USB transfer of an operation, not the
-operation.  A read or write that times out is aborted and raises
+Timeouts.  `timeout` bounds each step of an operation, not the
+operation: the addressing, a write, each read of up to READ_CHUNK bytes,
+a serial poll up to its end.  A register command of a step has a time of
+its own, as do the serial poll disable and untalk that end a poll
+(UNADDRESS_TIMEOUT_MS).  A read or write that times out is aborted and raises
 VisaIOError VI_ERROR_TMO.  An infinite timeout (None, inf) is a wait of
 INFINITE_TIMEOUT_MS, 24.8 days, during which Python takes no Ctrl-C: the
 wait is one libusb call.  A timeout of 0 (immediate) is 1 ms.
@@ -174,6 +177,7 @@ from pyvisa_agilent82357.adapter import (
     READ_CHUNK,
     SELECTED_DEVICE_CLEAR,
     AdapterError,
+    Deadline,
     FoundAdapter,
     LibusbBus,
     Link,
@@ -373,13 +377,12 @@ class _Session:
             ResourceAttribute.resource_lock_state: AccessModes.no_lock,
         }
 
-    @property
-    def timeout_s(self) -> float:
-        """The VISA timeout as the link takes it."""
+    def _deadline(self) -> Deadline:
+        """The VISA timeout from now, as the link takes it."""
         timeout: int = self._kept[ResourceAttribute.timeout_value]
         if timeout == constants.VI_TMO_IMMEDIATE:
-            return IMMEDIATE_TIMEOUT_MS / MS_PER_S
-        return min(timeout, INFINITE_TIMEOUT_MS) / MS_PER_S
+            timeout = IMMEDIATE_TIMEOUT_MS
+        return Deadline.after(min(timeout, INFINITE_TIMEOUT_MS) / MS_PER_S)
 
     def _link(self) -> Link:
         """The link, for an operation that is not a read going on."""
@@ -485,7 +488,7 @@ class _Session:
             data, ended = link.receive(
                 min(size - len(taken), READ_CHUNK),
                 end_character=end_character,
-                timeout_s=self.timeout_s,
+                deadline=self._deadline(),
             )
             taken += data
             if ended & ENDED_BY_EOI:
@@ -508,7 +511,7 @@ class _Session:
         self._address_to_listen(link)
         link.send(
             data,
-            timeout_s=self.timeout_s,
+            deadline=self._deadline(),
             eoi=self._kept[ResourceAttribute.send_end_enabled],
         )
         return len(data)
@@ -542,7 +545,7 @@ class _Session:
             link.remote_enable(True)
             self.board.remote = True
         if mode in _REN_LOCKOUT:
-            link.command(bytes([LOCAL_LOCKOUT]), timeout_s=self.timeout_s)
+            link.command(bytes([LOCAL_LOCKOUT]), deadline=self._deadline())
         if mode in _REN_ADDRESSED:
             self._address_to_listen(link)
         if mode in _REN_TO_LOCAL:
@@ -574,16 +577,16 @@ class _InstrumentSession(_Session):
         self._fixed[ResourceAttribute.suppress_end_enabled] = constants.VI_FALSE
 
     def _address_to_talk(self, link: Link) -> None:
-        link.talk(self.address, timeout_s=self.timeout_s)
+        link.talk(self.address, deadline=self._deadline())
 
     def _address_to_listen(self, link: Link, *more: int) -> None:
-        link.listen(self.address, *more, timeout_s=self.timeout_s)
+        link.listen(self.address, *more, deadline=self._deadline())
 
     def clear(self) -> None:
         self._address_to_listen(self._link(), SELECTED_DEVICE_CLEAR)
 
     def read_stb(self) -> int:
-        return self._link().serial_poll(self.address, timeout_s=self.timeout_s)
+        return self._link().serial_poll(self.address, deadline=self._deadline())
 
     def assert_trigger(self, protocol: TriggerProtocol) -> None:
         if protocol != TriggerProtocol.default:
@@ -624,7 +627,7 @@ class _InterfaceSession(_Session):
 
     def gpib_command(self, data: bytes) -> int:
         if data:
-            self._link().command(data, timeout_s=self.timeout_s)
+            self._link().command(data, deadline=self._deadline())
         return len(data)
 
     def gpib_send_ifc(self) -> None:

@@ -160,7 +160,8 @@ infinite timeout; SIGTERM.
 - Instruments are not listed.  `list_resources("?*")` lists each board's
   `GPIB<n>::INTFC`; the default query, `?*::INSTR`, matches nothing.
 - No locks, `control_atn`, `pass_control` or parallel poll.
-- `timeout` bounds each USB transfer of an operation, not the operation.
+- `timeout` bounds each step of an operation (the addressing, a write,
+  each read of up to 16384 bytes), not the operation.
   During a wait with an infinite timeout Python takes no Ctrl-C.
 - One thread at a time.
 
