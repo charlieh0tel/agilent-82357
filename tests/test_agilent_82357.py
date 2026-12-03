@@ -213,6 +213,80 @@ def test_the_firmware_s_placeholder_is_no_serial_of_an_adapter_s_own() -> None:
     assert not bare.named
 
 
+class PluggedIn:
+    """A pyusb device as LibusbBus.serial() uses it: where it is, and its
+    serial-number string, which counts the times it is asked for."""
+
+    bus = 3
+    address = 17
+
+    def __init__(self, port_numbers: tuple[int, ...] | None = (2, 4)) -> None:
+        self.port_numbers = port_numbers
+        self.asked = 0
+
+    @property
+    def serial_number(self) -> str:
+        self.asked += 1
+        return "ASKED"
+
+
+@pytest.fixture
+def sysfs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An empty directory in sysfs's place; a device asked for its serial
+    number is not disposed of for real."""
+    monkeypatch.setattr(adapter_module, "SYSFS_USB", tmp_path)
+    monkeypatch.setattr(usb.util, "dispose_resources", lambda device: None)
+    return tmp_path
+
+
+def kept(sysfs: Path, *, devnum: str, serial: str | None) -> None:
+    """What the host keeps of the device at bus 3, ports 2.4."""
+    directory = sysfs / "3-2.4"
+    directory.mkdir()
+    (directory / "devnum").write_text(devnum)
+    if serial is not None:
+        (directory / "serial").write_text(serial)
+
+
+def test_the_serial_the_host_keeps_is_taken_and_the_device_not_asked(
+    sysfs: Path,
+) -> None:
+    kept(sysfs, devnum="17\n", serial="MY64433027\n")
+    device = PluggedIn()
+    assert adapter_module.LibusbBus().serial(device) == "MY64433027"
+    assert device.asked == 0
+
+
+@pytest.mark.parametrize(
+    ("devnum", "serial"),
+    [
+        # Nothing kept for the port.
+        (None, None),
+        # Another device's: this one came after.
+        ("16\n", "MY64433027\n"),
+        ("not a number\n", "MY64433027\n"),
+        # No serial kept, and an empty one.
+        ("17\n", None),
+        ("17\n", "\n"),
+    ],
+)
+def test_the_device_is_asked_where_the_host_keeps_no_serial_of_its(
+    sysfs: Path, devnum: str | None, serial: str | None
+) -> None:
+    if devnum is not None:
+        kept(sysfs, devnum=devnum, serial=serial)
+    device = PluggedIn()
+    assert adapter_module.LibusbBus().serial(device) == "ASKED"
+    assert device.asked == 1
+
+
+def test_a_device_whose_ports_are_not_known_is_asked(sysfs: Path) -> None:
+    kept(sysfs, devnum="17\n", serial="MY64433027\n")
+    device = PluggedIn(port_numbers=None)
+    assert adapter_module.LibusbBus().serial(device) == "ASKED"
+    assert device.asked == 1
+
+
 def test_find_adapters_reads_the_serial_of_each_with_firmware() -> None:
     bus = FakeBus(MODEL_B, serial="MY2")
     bus.add(MODEL_B, serial="MY1", ready=False)

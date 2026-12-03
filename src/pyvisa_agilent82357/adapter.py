@@ -134,9 +134,14 @@ string: the firmware's, 10 characters it takes from the adapter's EEPROM,
 "US12345678" if the EEPROM has none (docs/agilent_82357_protocol.md),
 which tells no adapter from another.
 One without firmware has no such string, and all of a model are then
-alike but for the USB port they are in.  find_adapters() reads the string of each
-adapter that has its firmware, by a control request on a handle of its
-own that claims and configures nothing.  An adapter is followed through
+alike but for the USB port they are in.  find_adapters() has the string
+of each adapter that has its firmware from the host where it keeps it:
+Linux read it when the adapter was plugged in, and it is in sysfs
+(SYSFS_USB, `<bus>-<ports>/serial`, taken only if `devnum` there is the
+device's address).  So numbering the boards asks nothing of an adapter,
+one in use by another process included.  Only where that is not there is
+the adapter asked, by a control request on a handle of its own that
+claims and configures nothing.  An adapter is followed through
 an upload by its port: it comes back at the port it left, at an address
 no device had.  ready_adapters() uploads to every adapter that has no
 firmware, so that each has a serial number.
@@ -199,6 +204,9 @@ import usb.util
 from pyvisa.constants import StatusCode
 
 logger = logging.getLogger(__name__)
+
+# Where Linux keeps what it read of each USB device, by bus and ports.
+SYSFS_USB = Path("/sys/bus/usb/devices")
 
 MS_PER_S = 1000
 
@@ -539,6 +547,23 @@ class UsbBus(Protocol):
         """Give up the device."""
 
 
+def _serial_the_host_keeps(device: Any) -> str | None:
+    """The serial-number string Linux read when the device was plugged in
+    and keeps in sysfs, so that nothing is asked of an adapter only to
+    number the boards; None where there is no such file, or it is another
+    device's."""
+    ports = device.port_numbers
+    if not ports:
+        return None
+    kept = SYSFS_USB / f"{device.bus}-{'.'.join(map(str, ports))}"
+    try:
+        if int((kept / "devnum").read_text()) != device.address:
+            return None
+        return (kept / "serial").read_text().strip() or None
+    except (OSError, ValueError):
+        return None
+
+
 class LibusbBus:
     """The host's USB devices, through pyusb."""
 
@@ -546,6 +571,8 @@ class LibusbBus:
         return list(usb.core.find(find_all=True, idVendor=VENDOR_ID))
 
     def serial(self, device: Any) -> str | None:
+        if (kept := _serial_the_host_keeps(device)) is not None:
+            return kept
         try:
             serial: str | None = device.serial_number
         except (usb.core.USBError, ValueError) as error:
