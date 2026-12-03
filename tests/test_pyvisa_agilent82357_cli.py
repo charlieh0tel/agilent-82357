@@ -194,7 +194,9 @@ def test_python_m_runs_the_command(
     with pytest.raises(SystemExit) as exit_:
         runpy.run_module("pyvisa_agilent82357", run_name="__main__")
     assert exit_.value.code == 0
-    assert "load-firmware" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert printed.startswith("usage: agilent_82357 ")
+    assert "load-firmware" in printed
 
 
 def test_backend_is_the_name_pyvisa_finds_the_package_by() -> None:

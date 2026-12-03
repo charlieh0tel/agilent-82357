@@ -31,6 +31,8 @@ from pyvisa_agilent82357.highlevel import BACKEND, BOARDS_VARIABLE, number_board
 
 logger = logging.getLogger(__name__)
 
+# The command's name, also when run as `python -m pyvisa_agilent82357`.
+_PROG = "agilent_82357"
 # The board `query` takes unless told.
 _BOARD = 0
 
@@ -117,7 +119,8 @@ def _query(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="An Agilent 82357A or 82357B USB/GPIB adapter, by pyusb."
+        prog=_PROG,
+        description="An Agilent 82357A or 82357B USB/GPIB adapter, by pyusb.",
     )
     verbs = parser.add_subparsers(metavar="VERB", required=True)
     verb = verbs.add_parser(
