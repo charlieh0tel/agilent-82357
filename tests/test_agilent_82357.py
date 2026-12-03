@@ -294,7 +294,14 @@ def test_bring_up(model: Model) -> None:
         assert isinstance(resource, Resource)
         assert bus.claimed == [adapter]
         writes = adapter.register_writes
-        assert writes[0] == (LEDS, 0x20)
+        # The 9914 through its hardware reset and out of it before anything
+        # is written to it: held in reset it takes none of the setup.
+        held = HARDWARE_AT_RESET & ~0x07
+        assert writes[:3] == [
+            (HARDWARE, held),
+            (HARDWARE, held | 0x01 | 0x04),
+            (LEDS, 0x20),
+        ]
         # The register that resets nothing is left alone.
         assert RESET_REG not in [register for register, _ in writes]
         # Listen only and talk only off: the firmware's own flags cleared.

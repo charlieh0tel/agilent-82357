@@ -818,13 +818,14 @@ class _Link:
         """Set the adapter up at `address`, make it system controller,
         pulse IFC and assert REN."""
         t1 = min(max(round(T1_NS / T1_STEP_NS), T1_BITS.start), T1_BITS.stop - 1)
+        # The 9914 through its hardware reset and out of it first: held in
+        # it, as idle() leaves it, it takes none of the setup (seen on an
+        # 82357A, which then never asserted ATN).
+        held = self.read_register(_HARDWARE) & ~_HW_LOW_BITS
+        running = held | _HW_9914_RUNNING | _HW_NO_PARALLEL_POLL
+        self.write_registers((_HARDWARE, held), (_HARDWARE, running))
         self.write_registers(*_SETUP_9914, (_T1, t1), (_ADDRESS, address), *_SETUP_REST)
-        self.hardware = (
-            (self.read_register(_HARDWARE) & ~_HW_LOW_BITS)
-            | _HW_9914_RUNNING
-            | _HW_NO_PARALLEL_POLL
-            | _HW_SYSTEM_CONTROLLER
-        )
+        self.hardware = running | _HW_SYSTEM_CONTROLLER
         self.write_registers((_AUXILIARY, _REQUEST_CONTROL), (_HARDWARE, self.hardware))
         self.auxiliary(_INTERFACE_CLEAR | _SET)
         time.sleep(INTERFACE_CLEAR_S)
