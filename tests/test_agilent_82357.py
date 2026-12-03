@@ -65,6 +65,7 @@ TO_LISTEN = bytes([UNLISTEN, TALK | DEFAULT_ADDRESS, LISTEN | ADDRESS])
 TO_TALK = bytes([UNLISTEN, LISTEN | DEFAULT_ADDRESS, TALK | ADDRESS])
 # The firmware's registers and values the bring-up is checked by.
 LEDS = 0x0B
+RESET_REG = 0x0C
 PROTOCOL = 0x0D
 ADDRESS_REG = 4
 SYSTEM_CONTROLLER = 0x02
@@ -78,7 +79,6 @@ FLUSH = 1
 @pytest.fixture(autouse=True)
 def no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(agilent_82357, "REENUMERATION_POLL_S", 0.0)
-    monkeypatch.setattr(agilent_82357, "RESET_S", 0.0)
     monkeypatch.setattr(agilent_82357, "INTERFACE_CLEAR_S", 0.0)
 
 
@@ -274,7 +274,12 @@ def test_bring_up(model: Model) -> None:
         assert isinstance(resource, Resource)
         assert bus.claimed == [adapter]
         writes = adapter.register_writes
-        assert writes[:2] == [(LEDS, 0x20), (0x0C, 0x01)]
+        assert writes[0] == (LEDS, 0x20)
+        # The register that resets nothing is left alone.
+        assert RESET_REG not in [register for register, _ in writes]
+        # Listen only and talk only off: the firmware's own flags cleared.
+        assert (AUXILIARY, 0x09) in writes
+        assert (AUXILIARY, 0x0A) in writes
         assert (0x0E, 38) in writes
         assert (ADDRESS_REG, 3) in writes
         assert (PROTOCOL, 0x01) in writes

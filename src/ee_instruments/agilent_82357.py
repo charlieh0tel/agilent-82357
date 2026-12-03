@@ -69,8 +69,12 @@ an error code, 0 for none.
 - Vendor request 0x04 with wValue 0xA0 aborts a transfer; wIndex 1 makes a
   read hand over what it has.  It answers 0x5F and an error code.
 
-Registers 0 to 7 are the TMS9914A's; 0x0A to 0x0E are the firmware's
-(hardware control, LEDs, reset, protocol control, T1 delay).  The adapter
+Registers 0 to 7 are the TMS9914A's; 0x0A, 0x0B, 0x0D and 0x0E are the
+firmware's (hardware control, LEDs, protocol control, T1 delay).  Register
+0x0C, which the reference writes to reset the adapter, does nothing in
+either firmware, and nothing else resets it: the bring-up's own writes
+are what set its state, the auxiliary commands 0x09 and 0x0A among them,
+which clear the firmware's own note of listening and talking.  The adapter
 is always system controller, with a primary address only, and compares all
 8 bits of an end character.
 
@@ -104,7 +108,7 @@ To check on a real adapter, none of it tried:
   releases the CPU fails as the adapter leaves (a USB error from it is
   logged and the adapter waited for all the same, as fxload lets a device
   that has gone pass);
-- bring-up: the register writes of _RESET, _SETUP_9914, _SETUP_REST and
+- bring-up: the register writes of _SETUP_9914, _SETUP_REST and
   idle(), the interface
   clear and remote enable, the adapter's own address (21 here);
 - addressing: bus commands are sent as bytes under ATN and the adapter is
@@ -200,9 +204,7 @@ ABORT_REPLY_TIMEOUT_MS = 100
 UPLOAD_TIMEOUT_MS = 1000
 # A leftover interrupt packet is waited for this long, ms.
 DRAIN_TIMEOUT_MS = 10
-# Held after the reset register is written, and with IFC asserted (IEEE
-# 488.1 asks 100 us of IFC).
-RESET_S = 0.002
+# Held with IFC asserted (IEEE 488.1 asks 100 us).
 INTERFACE_CLEAR_S = 0.001
 # The T1 delay the reference sets, and the register's step and range.
 T1_NS = 800
@@ -285,7 +287,6 @@ _ADDRESS_STATUS = 2
 # The firmware's registers.
 _HARDWARE = 0x0A
 _LEDS = 0x0B
-_RESET_REG = 0x0C
 _PROTOCOL = 0x0D
 _T1 = 0x0E
 
@@ -320,7 +321,6 @@ _HW_LOW_BITS = 0x07
 # LEDs: the fail LED, and the firmware driving them.
 _FAIL_LED = 0x20
 _FIRMWARE_LEDS = 0x01
-_RESET_TO_POWER_UP = 0x01
 _WRITE_COMPLETE_INTERRUPT = 0x01
 
 # IEEE 488.1 bus commands.
@@ -332,23 +332,25 @@ _SELECTED_DEVICE_CLEAR = 0x04
 _SERIAL_POLL_ENABLE = 0x18
 _SERIAL_POLL_DISABLE = 0x19
 
-# (register, value) writes, in order: the adapter to its power-up state.
-_RESET = ((_LEDS, _FAIL_LED), (_RESET_REG, _RESET_TO_POWER_UP))
-# The 9914 and the firmware set up, but for the T1 delay and the adapter's
-# own address, which go between the two halves.
-_SETUP_9914 = tuple(
-    (_AUXILIARY, command)
-    for command in (
-        _NEW_BYTE_AVAILABLE_FALSE,
-        _HOLDOFF_ON_END,
-        _TALK_ONLY,
-        _LISTEN_ONLY,
-        _REQUEST_SERVICE_2,
-        _RELEASE_DAC_HOLDOFF,
-        _PARALLEL_POLL_REQUEST,
-        _SHORT_T1,
-        _VERY_SHORT_T1,
-    )
+# (register, value) writes, in order: the fail LED on until the setup is
+# done, then the 9914 and the firmware set up, but for the T1 delay and the
+# adapter's own address, which go between the two halves.
+_SETUP_9914 = (
+    (_LEDS, _FAIL_LED),
+    *(
+        (_AUXILIARY, command)
+        for command in (
+            _NEW_BYTE_AVAILABLE_FALSE,
+            _HOLDOFF_ON_END,
+            _TALK_ONLY,
+            _LISTEN_ONLY,
+            _REQUEST_SERVICE_2,
+            _RELEASE_DAC_HOLDOFF,
+            _PARALLEL_POLL_REQUEST,
+            _SHORT_T1,
+            _VERY_SHORT_T1,
+        )
+    ),
 )
 _SETUP_REST = (
     (_PARALLEL_POLL, 0),
@@ -768,10 +770,8 @@ class _Link:
         self.write_registers((_AUXILIARY, command))
 
     def start(self, address: int) -> None:
-        """Reset the adapter, set it up at `address`, make it system
-        controller, pulse IFC and assert REN."""
-        self.write_registers(*_RESET)
-        time.sleep(RESET_S)
+        """Set the adapter up at `address`, make it system controller,
+        pulse IFC and assert REN."""
         t1 = min(max(round(T1_NS / T1_STEP_NS), T1_BITS.start), T1_BITS.stop - 1)
         self.write_registers(*_SETUP_9914, (_T1, t1), (_ADDRESS, address), *_SETUP_REST)
         self.hardware = (
@@ -1080,7 +1080,7 @@ class Agilent82357:
 
     The first open_resource() finds the adapter, uploads its firmware if
     it has none (load_firmware(); `firmware` is the file, or its
-    directory), resets it, takes system control at primary address
+    directory), sets it up, takes system control at primary address
     `address`, pulses IFC and asserts REN.  close() idles the adapter and
     gives up the USB device; use as a context manager, or close().
     """
