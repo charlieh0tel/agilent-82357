@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ee_instruments.agilent_82357 import parse_intel_hex
+from pyvisa_agilent82357.adapter import parse_intel_hex
 
 DISASSEMBLER = "dis51"
 # Where a relative `hex` in an annotation file is taken from.

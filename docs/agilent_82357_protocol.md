@@ -497,7 +497,7 @@ serial number at 10 to 19, 0xAA at 20; the first upload came back as
     leaves bulk commands unanswered (the control endpoint still answers);
     whether a data toggle is the cause is not established.
 
-## Consequences for agilent_82357.py
+## Consequences for pyvisa_agilent82357/adapter.py
 
 Wrong, in priority order:
 

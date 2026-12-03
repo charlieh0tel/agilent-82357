@@ -1,7 +1,7 @@
 """A fake 82357A or 82357B behind a fake USB bus, for tests.
 
-Made from the same reading of the protocol as agilent_82357 (its module
-docstring gives the sources), so it checks the driver against that reading,
+Made from the same reading of the protocol as pyvisa_agilent82357.adapter
+(its module docstring gives the sources), so it checks the driver against that reading,
 not against an adapter.
 """
 
@@ -12,7 +12,7 @@ from typing import Any
 
 import usb.core
 
-from ee_instruments.agilent_82357 import (
+from pyvisa_agilent82357.adapter import (
     BULK_IN,
     ENDED_BY_ABORT,
     ENDED_BY_CHARACTER,

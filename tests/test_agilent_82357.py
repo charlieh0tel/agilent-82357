@@ -33,6 +33,14 @@ from pyvisa.constants import StatusCode
 
 from ee_instruments import agilent_82357
 from ee_instruments.agilent_82357 import (
+    Agilent82357,
+    GpibResource,
+    main,
+    parse_resource_name,
+)
+from ee_instruments.scpi import MS_PER_S, Resource, ScpiInstrument
+from pyvisa_agilent82357 import adapter as adapter_module
+from pyvisa_agilent82357.adapter import (
     DEFAULT_ADDRESS,
     FIRMWARE_VARIABLE,
     MODEL_A,
@@ -40,20 +48,15 @@ from ee_instruments.agilent_82357 import (
     MODELS,
     READ_CHUNK,
     AdapterError,
-    Agilent82357,
     FirmwareNotFound,
-    GpibResource,
     HexRecord,
     Model,
     State,
     find_adapters,
     firmware_path,
     load_firmware,
-    main,
     parse_intel_hex,
-    parse_resource_name,
 )
-from ee_instruments.scpi import MS_PER_S, Resource, ScpiInstrument
 
 # The instrument's primary address, and its resource.
 ADDRESS = 11
@@ -83,8 +86,8 @@ UNTIL_CHARACTER = 0x04
 
 @pytest.fixture(autouse=True)
 def no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(agilent_82357, "REENUMERATION_POLL_S", 0.0)
-    monkeypatch.setattr(agilent_82357, "INTERFACE_CLEAR_S", 0.0)
+    monkeypatch.setattr(adapter_module, "REENUMERATION_POLL_S", 0.0)
+    monkeypatch.setattr(adapter_module, "INTERFACE_CLEAR_S", 0.0)
 
 
 @pytest.fixture
@@ -182,13 +185,13 @@ def test_firmware_path(
     monkeypatch.setenv(FIRMWARE_VARIABLE, str(tmp_path))
     assert firmware_path(MODEL_B) == named
     monkeypatch.delenv(FIRMWARE_VARIABLE)
-    monkeypatch.setattr(agilent_82357, "FIRMWARE_DIRS", (tmp_path / "no", tmp_path))
+    monkeypatch.setattr(adapter_module, "FIRMWARE_DIRS", (tmp_path / "no", tmp_path))
     assert firmware_path(MODEL_B) == named
 
 
 def test_firmware_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(FIRMWARE_VARIABLE, raising=False)
-    monkeypatch.setattr(agilent_82357, "FIRMWARE_DIRS", (tmp_path,))
+    monkeypatch.setattr(adapter_module, "FIRMWARE_DIRS", (tmp_path,))
     bus = FakeBus(MODEL_A, ready=False)
     with pytest.raises(FirmwareNotFound, match="82357a_fw.hex in https://github.com"):
         load_firmware(bus=bus)
@@ -234,7 +237,7 @@ def test_upload_not_needed() -> None:
 def test_upload_never_comes_back(
     firmware: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(agilent_82357, "REENUMERATION_TIMEOUT_S", 0.01)
+    monkeypatch.setattr(adapter_module, "REENUMERATION_TIMEOUT_S", 0.01)
     with pytest.raises(AdapterError, match="not back on the bus"):
         load_firmware(firmware, bus=FakeBus(MODEL_A, ready=False, returns=False))
 
@@ -411,7 +414,7 @@ def test_an_aborted_write_with_no_write_end_packet_is_logged(
 ) -> None:
     bus = FakeBus(MODEL_A)
     resource = Agilent82357(bus=bus).open_resource(RESOURCE, timeout=50)
-    monkeypatch.setattr(agilent_82357, "WRITE_END_TIMEOUT_MS", WRITE_END_WAIT_MS - 1)
+    monkeypatch.setattr(adapter_module, "WRITE_END_TIMEOUT_MS", WRITE_END_WAIT_MS - 1)
     with pytest.raises(pyvisa.errors.VisaIOError) as raised:
         resource.write("*RST")
     assert raised.value.error_code == StatusCode.error_timeout
@@ -421,7 +424,8 @@ def test_an_aborted_write_with_no_write_end_packet_is_logged(
 def test_a_write_with_the_adapter_not_addressed_says_so() -> None:
     adapter, instrument, resource = opened()
     # Commands that name another talker than the adapter.
-    resource._own_address = DEFAULT_ADDRESS + 1
+    assert resource._link is not None
+    resource._link.address = DEFAULT_ADDRESS + 1
     with pytest.raises(AdapterError, match="0 of 4 bytes .* not addressed"):
         resource.write("*RST")
     assert instrument.heard == []
@@ -431,7 +435,8 @@ def test_a_write_with_the_adapter_not_addressed_says_so() -> None:
 def test_a_read_with_the_adapter_not_addressed_says_so() -> None:
     adapter, instrument, resource = opened()
     instrument.output.append(b"+1\n")
-    resource._own_address = DEFAULT_ADDRESS + 1
+    assert resource._link is not None
+    resource._link.address = DEFAULT_ADDRESS + 1
     with pytest.raises(AdapterError, match="0x80 .the adapter is not addressed"):
         resource.read()
     assert adapter.unread == 0
@@ -448,7 +453,7 @@ def test_a_read_with_the_adapter_not_addressed_says_so() -> None:
     ],
 )
 def test_flags_are_named(flags: int, text: str) -> None:
-    assert agilent_82357._ending(flags) == text
+    assert adapter_module.describe_ending(flags) == text
 
 
 def test_read_ended_by_eoi() -> None:
@@ -507,7 +512,7 @@ def test_a_reply_that_fills_its_packets_leaves_nothing_behind(count: int) -> Non
 
 @pytest.mark.parametrize("count", [0, 1, 510, 511, 512, 16384])
 def test_a_reply_is_asked_for_in_whole_packets_with_room(count: int) -> None:
-    size = agilent_82357._reply_size(count)
+    size = adapter_module._reply_size(count)
     assert size > count + 1
     assert size % 512 == 0
     assert size - (count + 1) <= 512
@@ -772,7 +777,7 @@ def test_main_find(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     bus = FakeBus(MODEL_B, ready=False)
-    monkeypatch.setattr(agilent_82357, "LibusbBus", lambda: bus)
+    monkeypatch.setattr(adapter_module, "LibusbBus", lambda: bus)
     assert main(["find"]) == 0
     assert capsys.readouterr().out == (
         f"82357B, no firmware, USB bus 1 address {FIRST_ADDRESS}\n"
@@ -789,7 +794,7 @@ def test_main_load_firmware(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     bus = FakeBus(MODEL_B, ready=False)
-    monkeypatch.setattr(agilent_82357, "LibusbBus", lambda: bus)
+    monkeypatch.setattr(adapter_module, "LibusbBus", lambda: bus)
     assert main(["load-firmware", str(tmp_path / "absent.hex")]) == 1
     assert "linux-gpib distributes it" in capsys.readouterr().err
     assert main(["load-firmware", "--model", "82357A", str(firmware)]) == 1
@@ -833,6 +838,6 @@ def test_write_raw_sends_bytes_as_they_are_with_no_termination() -> None:
 def test_the_firmware_in_third_party_parses_and_fits_its_model(model: Model) -> None:
     directory = Path(__file__).parent.parent / "third_party" / "keysight"
     # Raises for a record beyond the model's RAM.
-    records = agilent_82357._firmware_records(model, directory)
+    records = adapter_module.firmware_records(model, directory)
     assert sum(len(record.data) for record in records) > 1000
     assert max(r.address + len(r.data) for r in records) <= model.ram_end
