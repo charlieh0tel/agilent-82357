@@ -260,6 +260,21 @@ def test_two_adapters() -> None:
     bus.devices = lambda: both  # type: ignore[method-assign]
     with pytest.raises(AdapterError, match="2 adapters found"):
         Agilent82357(bus=bus).open_resource(RESOURCE)
+    with Agilent82357(model=MODEL_A, bus=bus) as manager:
+        manager.open_resource(RESOURCE)
+    assert bus.claimed == [bus.adapter]
+    with pytest.raises(AdapterError, match="no 82357B found"):
+        find_one = FakeBus(MODEL_A)
+        Agilent82357(model=MODEL_B, bus=find_one).open_resource(RESOURCE)
+
+
+def test_an_upload_waits_for_its_own_model(firmware: Path) -> None:
+    bus = FakeBus(MODEL_A, ready=False)
+    other = FakeAdapter(MODEL_B, ready=True, address=99)
+    alone = bus.devices
+    bus.devices = lambda: [other, *alone()]  # type: ignore[method-assign]
+    found = load_firmware(firmware, model=MODEL_A, bus=bus)
+    assert (found.model, found.state) == (MODEL_A, State.READY)
 
 
 def test_no_adapter() -> None:
@@ -770,7 +785,9 @@ def test_main_load_firmware(
     monkeypatch.setattr(agilent_82357, "LibusbBus", lambda: bus)
     assert main(["load-firmware", str(tmp_path / "absent.hex")]) == 1
     assert "linux-gpib distributes it" in capsys.readouterr().err
-    assert main(["load-firmware", str(firmware)]) == 0
+    assert main(["load-firmware", "--model", "82357A", str(firmware)]) == 1
+    assert "no 82357A found" in capsys.readouterr().err
+    assert main(["load-firmware", "--model", "82357B", str(firmware)]) == 0
     assert capsys.readouterr().out == (
         f"82357B, ready, USB bus 1 address {FIRST_ADDRESS + 2}\n"
     )
@@ -789,7 +806,9 @@ def test_main_query(
     assert bus.released == [bus.adapter]
     scpi.silent.add("ID?;")
     assert main(["query", "--timeout", "0.05", str(ADDRESS), "ID?;"]) == 1
-    assert "address 11: no answer to 'ID?;' in 0.05 s" in capsys.readouterr().err
+    assert "address 11: 'ID?;' not answered in 0.05 s" in capsys.readouterr().err
+    assert main(["query", "--timeout", "0.05", "5", "ID?;"]) == 1
+    assert "address 5: 'ID?;' not taken in 0.05 s" in capsys.readouterr().err
     assert main(["query", "31", "*IDN?"]) == 1
     assert "primary address 31" in capsys.readouterr().err
 

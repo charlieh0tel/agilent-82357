@@ -546,23 +546,28 @@ class FoundAdapter:
         )
 
 
-def find_adapters(bus: UsbBus | None = None) -> list[FoundAdapter]:
-    """Every adapter on the bus, with or without firmware."""
+def find_adapters(
+    bus: UsbBus | None = None, model: Model | None = None
+) -> list[FoundAdapter]:
+    """Every adapter on the bus, with or without firmware; of `model`
+    alone if given."""
     return [
         FoundAdapter(*known, device)
         for device in (bus or LibusbBus()).devices()
-        if device.idVendor == VENDOR_ID and (known := _model(device.idProduct))
+        if device.idVendor == VENDOR_ID
+        and (known := _model(device.idProduct))
+        and model in (None, known[0])
     ]
 
 
-def _only_adapter(bus: UsbBus) -> FoundAdapter:
-    found = find_adapters(bus)
+def _only_adapter(bus: UsbBus, model: Model | None) -> FoundAdapter:
+    found = find_adapters(bus, model)
     if not found:
-        raise AdapterError("no 82357A or 82357B found")
+        raise AdapterError(f"no {model.name if model else '82357A or 82357B'} found")
     if len(found) > 1:
         raise AdapterError(
-            f"{len(found)} adapters found; one at a time: "
-            + "; ".join(str(adapter) for adapter in found)
+            f"{len(found)} adapters found; one of a model at a time, the model"
+            " given if there are both: " + "; ".join(str(adapter) for adapter in found)
         )
     return found[0]
 
@@ -674,7 +679,7 @@ def _reenumerated(bus: UsbBus, old: FoundAdapter) -> FoundAdapter:
     was = (old.device.bus, old.device.address)
     deadline = time.monotonic() + REENUMERATION_TIMEOUT_S
     while True:
-        for found in find_adapters(bus):
+        for found in find_adapters(bus, old.model):
             if (found.device.bus, found.device.address) != was:
                 return found
         if time.monotonic() >= deadline:
@@ -686,15 +691,19 @@ def _reenumerated(bus: UsbBus, old: FoundAdapter) -> FoundAdapter:
 
 
 def load_firmware(
-    firmware: Path | None = None, *, bus: UsbBus | None = None
+    firmware: Path | None = None,
+    *,
+    model: Model | None = None,
+    bus: UsbBus | None = None,
 ) -> FoundAdapter:
-    """The one adapter on the bus, with its firmware: uploaded if it has
+    """The one adapter on the bus (of `model`, if given: one of each may
+    then be on it), with its firmware: uploaded if it has
     none, as many times as the model takes, each upload waited for until
     the adapter is back on the bus.  The file is firmware_path()'s.
     Raises AdapterError unless there is exactly one adapter, and if it
     does not come back or comes back without firmware; FirmwareNotFound."""
     bus = bus or LibusbBus()
-    found = _only_adapter(bus)
+    found = _only_adapter(bus, model)
     if found.state is State.READY:
         return found
     model = found.model
@@ -1121,7 +1130,8 @@ class GpibResource:
 
 
 class Agilent82357:
-    """The one 82357A or 82357B on the host, as system controller of its
+    """The one 82357A or 82357B on the host (of `model`, if given, where
+    there is one of each), as system controller of its
     bus: a scpi.ResourceOpener, in a pyvisa resource manager's place.
 
     The first open_resource() finds the adapter, uploads its firmware if
@@ -1136,9 +1146,11 @@ class Agilent82357:
         firmware: Path | None = None,
         *,
         address: int = DEFAULT_ADDRESS,
+        model: Model | None = None,
         bus: UsbBus | None = None,
     ) -> None:
         self.firmware = firmware
+        self.model = model
         self.address = _checked_address(address)
         self._bus = bus or LibusbBus()
         self._link: _Link | None = None
@@ -1151,7 +1163,7 @@ class Agilent82357:
 
     def _started(self) -> _Link:
         if self._link is None:
-            found = load_firmware(self.firmware, bus=self._bus)
+            found = load_firmware(self.firmware, model=self.model, bus=self._bus)
             with ExitStack() as stack:
                 # Given up again if the bring-up fails.
                 stack.callback(self._bus.release, found.device)
@@ -1199,28 +1211,42 @@ def _find(args: argparse.Namespace) -> int:
 
 
 def _load_firmware(args: argparse.Namespace) -> int:
-    print(load_firmware(args.file))
+    print(load_firmware(args.file, model=args.model))
     return 0
 
 
 def _query(args: argparse.Namespace) -> int:
-    with Agilent82357(args.firmware) as adapter:
+    with Agilent82357(args.firmware, model=args.model) as adapter:
         resource = adapter.open_resource(
             f"GPIB{_BOARD}::{args.address}::INSTR", timeout=args.timeout * MS_PER_S
         )
-        resource.write(args.command)
+        # A command nobody takes is a timeout too: no listener at the address.
+        said = "taken"
         try:
+            resource.write(args.command)
+            said = "answered"
             print(resource.read().strip())
         except pyvisa.errors.VisaIOError as error:
             if error.error_code != StatusCode.error_timeout:
                 raise
             print(
-                f"address {args.address}: no answer to {args.command!r}"
+                f"address {args.address}: {args.command!r} not {said}"
                 f" in {args.timeout:g} s",
                 file=sys.stderr,
             )
             return 1
     return 0
+
+
+def _add_model(verb: argparse.ArgumentParser) -> None:
+    by_name = {model.name: model for model in MODELS}
+    verb.add_argument(
+        "--model",
+        type=by_name.__getitem__,
+        choices=MODELS,
+        metavar="|".join(by_name),
+        help="which adapter, where there is one of each",
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1237,6 +1263,7 @@ def main(argv: list[str] | None = None) -> int:
     verb.add_argument(
         "file", type=Path, help=f"Intel HEX file, or its directory; {FIRMWARE_SOURCE}"
     )
+    _add_model(verb)
     verb.set_defaults(act=_load_firmware)
     verb = verbs.add_parser(
         "query",
@@ -1255,6 +1282,7 @@ def main(argv: list[str] | None = None) -> int:
     verb.add_argument(
         "--timeout", type=float, default=10.0, metavar="S", help="default 10"
     )
+    _add_model(verb)
     verb.set_defaults(act=_query)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
