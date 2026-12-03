@@ -26,9 +26,14 @@ USB IDs, vendor 0x0957:
 - Both: bulk in 0x82.
 
 Firmware.  The adapter has none until it is uploaded, at every power-up.
-The files are not in this repository: linux-gpib distributes them as
-`82357a_fw.hex` (82357A) and `measat_releaseX1.8.hex` (82357B), Intel HEX,
-in the firmware repository above.  The upload is the EZ-USB download to
+The files are linux-gpib's, from the firmware repository above:
+`82357a_fw.hex` (82357A) and `measat_releaseX1.8.hex` (82357B), Intel HEX.
+Copies are in third_party/keysight/ (third_party/NOTICE has their source
+and checksums); they are not installed with the package, so the file or
+its directory is given, or named by AGILENT_82357_FIRMWARE.  Both images
+end below their model's RAM, and their code addresses the CPUCS given
+here: 0x7Fxx registers in the 82357A's, 0xE6xx in the 82357B's.  The
+upload is the EZ-USB download to
 RAM: vendor request 0xA0 writes memory at the address in wValue; 1 written
 to the CPUCS register holds the 8051 in reset, each HEX record is written,
 0 releases it, and the adapter leaves the bus and comes back.  CPUCS is at

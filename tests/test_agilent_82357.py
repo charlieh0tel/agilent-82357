@@ -728,6 +728,7 @@ def test_write_raw_sends_bytes_as_they_are_with_no_termination() -> None:
 @pytest.mark.parametrize("model", MODELS)
 def test_the_firmware_in_third_party_parses_and_fits_its_model(model: Model) -> None:
     directory = Path(__file__).parent.parent / "third_party" / "keysight"
-    records = parse_intel_hex(firmware_path(model, directory).read_text("ascii"))
-    assert records
+    # Raises for a record beyond the model's RAM.
+    records = agilent_82357._firmware_records(model, directory)
     assert sum(len(record.data) for record in records) > 1000
+    assert max(r.address + len(r.data) for r in records) <= model.ram_end
