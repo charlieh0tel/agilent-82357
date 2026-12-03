@@ -19,7 +19,7 @@ import usb.core
 from pyvisa.constants import StatusCode
 from pyvisa.resources import GPIBInstrument
 
-from ee_instruments.scpi import MS_PER_S
+from ee_instruments.scpi import AGILENT_82357_BACKEND, MS_PER_S
 from pyvisa_agilent82357.adapter import (
     FIRMWARE_VARIABLE,
     AdapterError,
@@ -34,8 +34,6 @@ logger = logging.getLogger(__name__)
 
 # The board `query` takes unless told.
 _BOARD = 0
-# pyvisa's name for the backend, as a ResourceManager takes it.
-_BACKEND = "@agilent82357"
 
 
 def _find(args: argparse.Namespace) -> int:
@@ -90,7 +88,7 @@ def _query(args: argparse.Namespace) -> int:
         # The adapter of that serial number as the one board there is.
         board, where = _BOARD, f"serial {args.serial}"
         boards = f"GPIB{_BOARD}={args.serial}"
-    manager = pyvisa.ResourceManager(boards + _BACKEND)
+    manager = pyvisa.ResourceManager(boards + AGILENT_82357_BACKEND)
     try:
         resource = manager.open_resource(
             f"GPIB{board}::{args.address}::INSTR",
