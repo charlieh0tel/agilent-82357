@@ -204,6 +204,10 @@ uv run mypy
 uv run pytest
 ```
 
+`uv run pre-commit install` installs the hooks: the two ruff checks on
+staged Python files, and `.githooks/commit-msg`, which refuses a message
+that credits an AI assistant ([AGENTS.md](AGENTS.md)).
+
 The tests run on a fake adapter (`tests/fake_agilent_82357.py`) and
 touch no USB device.  Two tests of the listing tool need `dis51` and are
 skipped without it.
