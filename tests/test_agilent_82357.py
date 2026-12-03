@@ -196,6 +196,15 @@ def test_upload_82357a(firmware: Path) -> None:
     assert found.device.address == FIRST_ADDRESS + 1
 
 
+def test_upload_when_the_adapter_leaves_before_it_answers(firmware: Path) -> None:
+    bus = FakeBus(MODEL_A, ready=False)
+    bare = bus.adapter
+    bare.gone_at_release = True
+    found = load_firmware(firmware, bus=bus)
+    assert bare.cpucs == [1, 0]
+    assert (found.state, found.device) == (State.READY, bus.adapter)
+
+
 def test_upload_82357b_takes_two(firmware: Path) -> None:
     bus = FakeBus(MODEL_B, ready=False)
     found = load_firmware(firmware, bus=bus)

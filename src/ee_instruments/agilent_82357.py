@@ -84,7 +84,9 @@ To check on a real adapter, none of it tried:
 - the upload: CPUCS at 0x7F92 for the 82357A; that the 82357B takes
   exactly two; how long the adapter is off the bus (REENUMERATION_TIMEOUT_S);
   whether it takes commands as soon as it is back; whether the request that
-  releases the CPU fails as the adapter leaves;
+  releases the CPU fails as the adapter leaves (a USB error from it is
+  logged and the adapter waited for all the same, as fxload lets a device
+  that has gone pass);
 - bring-up: the register writes of _RESET, _SETUP_9914, _SETUP_REST and
   idle(), the interface
   clear and remote enable, the adapter's own address (21 here);
@@ -589,7 +591,10 @@ def _firmware_records(model: Model, firmware: Path | None) -> list[HexRecord]:
 
 
 def _upload(device: UsbDevice, model: Model, records: Sequence[HexRecord]) -> None:
-    """Hold the CPU in reset, write each record to RAM, release the CPU."""
+    """Hold the CPU in reset, write each record to RAM, release the CPU.
+    A USB error from the release is logged, not raised: the adapter may
+    leave the bus before it answers, and whether it took the firmware shows
+    when it comes back."""
 
     def write_ram(address: int, data: bytes) -> None:
         sent = device.ctrl_transfer(
@@ -603,7 +608,10 @@ def _upload(device: UsbDevice, model: Model, records: Sequence[HexRecord]) -> No
     write_ram(model.cpucs, bytes([_CPU_HELD]))
     for record in records:
         write_ram(record.address, record.data)
-    write_ram(model.cpucs, bytes([_CPU_RUNNING]))
+    try:
+        write_ram(model.cpucs, bytes([_CPU_RUNNING]))
+    except usb.core.USBError as error:
+        logger.info("%s: releasing the CPU: %s", model.name, error)
 
 
 def _reenumerated(bus: UsbBus, old: FoundAdapter) -> FoundAdapter:

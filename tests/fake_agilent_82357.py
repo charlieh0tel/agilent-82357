@@ -5,6 +5,7 @@ docstring gives the sources), so it checks the driver against that reading,
 not against an adapter.
 """
 
+import errno
 from collections import deque
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -108,6 +109,8 @@ class FakeAdapter:
     the message handed over and the adapter still reading: the rest comes
     at the abort.  With `ends_late`, a reply is whole but its transfer ends
     only as it times out.  Either tells `elapse` the time that took, s.
+    With `gone_at_release`, the loader's request that lets the CPU run
+    fails, the adapter having left the bus.
     """
 
     idVendor = VENDOR_ID
@@ -156,6 +159,7 @@ class FakeAdapter:
         self._interrupts: deque[bytes] = deque()
         self._written = 0
         self.late_part = 0
+        self.gone_at_release = False
         self.ends_late = False
         # Called with the seconds a transfer that timed out took.
         self.elapse: Callable[[float], None] | None = None
@@ -194,6 +198,8 @@ class FakeAdapter:
             self.cpucs.append(data[0])
             if self.cpucs[-2:] == [1, 0] and self._released:
                 self._released()
+                if self.gone_at_release:
+                    raise usb.core.USBError("No such device", errno=errno.ENODEV)
         else:
             assert self.cpucs[-1:] == [1], "RAM written while the CPU runs"
             self.ram.append((address, data))
