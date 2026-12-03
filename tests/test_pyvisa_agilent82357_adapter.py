@@ -71,7 +71,7 @@ RESOURCE = f"GPIB0::{ADDRESS}::INSTR"
 # Where the package's own firmware files are.
 BUNDLED = Path(adapter_module.__file__).parent / "firmware"
 # A timeout for the link's transfers, ms.
-TIMEOUT_MS = 2000
+TIMEOUT_S = 2.0
 # Two data records and the end, as a firmware file.
 FIRMWARE = ":03000000020B2FC1\n:0400100001020304E2\n:00000001FF\n"
 RECORDS = [HexRecord(0x0000, b"\x02\x0b\x2f"), HexRecord(0x0010, b"\x01\x02\x03\x04")]
@@ -156,8 +156,8 @@ def started(
 
 def read_message(link: Link) -> bytes:
     """Address the instrument to talk and read to EOI."""
-    link.talk(ADDRESS, TIMEOUT_MS)
-    data, ended = link.receive(READ_CHUNK, None, TIMEOUT_MS)
+    link.talk(ADDRESS, timeout_s=TIMEOUT_S)
+    data, ended = link.receive(READ_CHUNK, None, timeout_s=TIMEOUT_S)
     assert ended & ENDED_BY_EOI
     return data
 
@@ -564,8 +564,8 @@ def test_a_running_bit_read_from_a_9914_in_reset_does_not_stop_the_bring_up(
     assert "untalk and unlisten failed: ATN not asserted" in caplog.text
     assert not [r for r in caplog.records if r.levelno > logging.DEBUG]
     assert len(adapter.commands) == commands
-    link.listen(ADDRESS, TIMEOUT_MS)
-    link.send(b"*RST", TIMEOUT_MS)
+    link.listen(ADDRESS, timeout_s=TIMEOUT_S)
+    link.send(b"*RST", timeout_s=TIMEOUT_S)
     assert instrument.heard == [b"*RST"]
     assert adapter.unread == 0
 
@@ -591,8 +591,8 @@ def test_the_bring_up_ends_with_a_pause_before_anyone_is_addressed(
     link.start(DEFAULT_ADDRESS)
     brought_up = len(adapter.register_writes)
     assert adapter.register_writes[-1] == (AUXILIARY, REN_ON)
-    link.listen(ADDRESS, TIMEOUT_MS)
-    link.send(b"*RST", TIMEOUT_MS)
+    link.listen(ADDRESS, timeout_s=TIMEOUT_S)
+    link.send(b"*RST", timeout_s=TIMEOUT_S)
     # IFC is held, and then the pause, after REN and before any command.
     assert sleeps == [(0.001, brought_up - 2, 0), (0.1, brought_up, 0)]
 

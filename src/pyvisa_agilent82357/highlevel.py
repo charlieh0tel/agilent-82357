@@ -169,6 +169,7 @@ from pyvisa_agilent82357.adapter import (
     GROUP_EXECUTE_TRIGGER,
     LOCAL_LOCKOUT,
     MAX_ADDRESS,
+    MS_PER_S,
     PLACEHOLDER_SERIAL,
     READ_CHUNK,
     SELECTED_DEVICE_CLEAR,
@@ -371,12 +372,12 @@ class _Session:
         }
 
     @property
-    def timeout_ms(self) -> int:
-        """The VISA timeout as a USB transfer's."""
+    def timeout_s(self) -> float:
+        """The VISA timeout as the link takes it."""
         timeout: int = self._kept[ResourceAttribute.timeout_value]
         if timeout == constants.VI_TMO_IMMEDIATE:
-            return IMMEDIATE_TIMEOUT_MS
-        return min(timeout, INFINITE_TIMEOUT_MS)
+            return IMMEDIATE_TIMEOUT_MS / MS_PER_S
+        return min(timeout, INFINITE_TIMEOUT_MS) / MS_PER_S
 
     def _link(self) -> Link:
         """The link, for an operation that is not a read going on."""
@@ -480,7 +481,9 @@ class _Session:
         taken = bytearray()
         while True:
             data, ended = link.receive(
-                min(size - len(taken), READ_CHUNK), end_character, self.timeout_ms
+                min(size - len(taken), READ_CHUNK),
+                end_character,
+                timeout_s=self.timeout_s,
             )
             taken += data
             if ended & ENDED_BY_EOI:
@@ -502,7 +505,9 @@ class _Session:
             return 0
         self._address_to_listen(link)
         link.send(
-            data, self.timeout_ms, eoi=self._kept[ResourceAttribute.send_end_enabled]
+            data,
+            timeout_s=self.timeout_s,
+            eoi=self._kept[ResourceAttribute.send_end_enabled],
         )
         return len(data)
 
@@ -535,7 +540,7 @@ class _Session:
             link.remote_enable(True)
             self.board.remote = True
         if mode in _REN_LOCKOUT:
-            link.command(bytes([LOCAL_LOCKOUT]), self.timeout_ms)
+            link.command(bytes([LOCAL_LOCKOUT]), timeout_s=self.timeout_s)
         if mode in _REN_ADDRESSED:
             self._address_to_listen(link)
         if mode in _REN_TO_LOCAL:
@@ -567,16 +572,16 @@ class _InstrumentSession(_Session):
         self._fixed[ResourceAttribute.suppress_end_enabled] = constants.VI_FALSE
 
     def _address_to_talk(self, link: Link) -> None:
-        link.talk(self.address, self.timeout_ms)
+        link.talk(self.address, timeout_s=self.timeout_s)
 
     def _address_to_listen(self, link: Link, *more: int) -> None:
-        link.listen(self.address, self.timeout_ms, *more)
+        link.listen(self.address, *more, timeout_s=self.timeout_s)
 
     def clear(self) -> None:
         self._address_to_listen(self._link(), SELECTED_DEVICE_CLEAR)
 
     def read_stb(self) -> int:
-        return self._link().serial_poll(self.address, self.timeout_ms)
+        return self._link().serial_poll(self.address, timeout_s=self.timeout_s)
 
     def assert_trigger(self, protocol: TriggerProtocol) -> None:
         if protocol != TriggerProtocol.default:
@@ -617,7 +622,7 @@ class _InterfaceSession(_Session):
 
     def gpib_command(self, data: bytes) -> int:
         if data:
-            self._link().command(data, self.timeout_ms)
+            self._link().command(data, timeout_s=self.timeout_s)
         return len(data)
 
     def gpib_send_ifc(self) -> None:

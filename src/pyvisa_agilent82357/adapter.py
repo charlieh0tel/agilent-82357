@@ -881,6 +881,11 @@ def _reply_size(count: int) -> int:
     return ((count + 1) // REPLY_BLOCK + 1) * REPLY_BLOCK
 
 
+def _whole_ms(timeout_s: float) -> int:
+    """A timeout as a USB transfer takes it, in whole milliseconds."""
+    return round(timeout_s * MS_PER_S)
+
+
 def describe_ending(flags: int) -> str:
     """A transfer's flags, with what each says."""
     said = [name for flag, name in _ENDINGS.items() if flags & flag]
@@ -985,7 +990,9 @@ class Link:
         does a 9914 in reset.  What follows resets the 9914 in any
         case."""
         try:
-            self.command(bytes([UNTALK, UNLISTEN]), UNADDRESS_TIMEOUT_MS)
+            self.command(
+                bytes([UNTALK, UNLISTEN]), timeout_s=UNADDRESS_TIMEOUT_MS / MS_PER_S
+            )
         except (AdapterError, pyvisa.errors.VisaIOError, usb.core.USBError) as error:
             logger.debug("untalk and unlisten failed: %s", error)
 
@@ -1079,7 +1086,7 @@ class Link:
                 f" {describe_ending(status[_STATUS_FLAGS])}"
             )
 
-    def command(self, codes: bytes, timeout_ms: int) -> None:
+    def command(self, codes: bytes, *, timeout_s: float) -> None:
         """Bus commands, with ATN."""
         self.auxiliary(_TAKE_CONTROL)
         for _ in range(ATN_POLLS):
@@ -1087,23 +1094,25 @@ class Link:
                 break
         else:
             raise AdapterError("ATN not asserted after taking control")
-        self._put(codes, _WRITE_ATN | _WRITE_SLOW, timeout_ms)
+        self._put(codes, _WRITE_ATN | _WRITE_SLOW, _whole_ms(timeout_s))
 
-    def listen(self, address: int, timeout_ms: int, *more: int) -> None:
+    def listen(self, address: int, *more: int, timeout_s: float) -> None:
         """Address the instrument at `address` to listen and the adapter
         to talk, then send the bus commands `more`."""
         self.command(
-            bytes([UNLISTEN, TALK | self.address, LISTEN | address, *more]), timeout_ms
+            bytes([UNLISTEN, TALK | self.address, LISTEN | address, *more]),
+            timeout_s=timeout_s,
         )
 
-    def talk(self, address: int, timeout_ms: int) -> None:
+    def talk(self, address: int, *, timeout_s: float) -> None:
         """Address the instrument at `address` to talk and the adapter to
         listen."""
         self.command(
-            bytes([UNLISTEN, LISTEN | self.address, TALK | address]), timeout_ms
+            bytes([UNLISTEN, LISTEN | self.address, TALK | address]),
+            timeout_s=timeout_s,
         )
 
-    def serial_poll(self, address: int, timeout_ms: int) -> int:
+    def serial_poll(self, address: int, *, timeout_s: float) -> int:
         """The status byte of the instrument at `address`, by an IEEE 488.1
         serial poll: unlisten, the adapter to listen, serial poll enable
         and the instrument to talk; one byte read; serial poll disable and
@@ -1113,12 +1122,12 @@ class Link:
             bytes(
                 [UNLISTEN, LISTEN | self.address, SERIAL_POLL_ENABLE, TALK | address]
             ),
-            timeout_ms,
+            timeout_s=timeout_s,
         )
         try:
-            data, ended = self.receive(1, None, timeout_ms)
+            data, ended = self.receive(1, None, timeout_s=timeout_s)
         finally:
-            self.command(bytes([SERIAL_POLL_DISABLE, UNTALK]), timeout_ms)
+            self.command(bytes([SERIAL_POLL_DISABLE, UNTALK]), timeout_s=timeout_s)
         if len(data) != 1:
             raise AdapterError(
                 f"GPIB address {address}: a serial poll read {len(data)}"
@@ -1126,14 +1135,14 @@ class Link:
             )
         return data[0]
 
-    def send(self, data: bytes, timeout_ms: int, *, eoi: bool = True) -> None:
+    def send(self, data: bytes, *, timeout_s: float, eoi: bool = True) -> None:
         """Data to the addressed listeners, EOI with the last byte unless
         `eoi` is false."""
         self.auxiliary(_STANDBY)
-        self._put(data, _WRITE_EOI if eoi else 0, timeout_ms)
+        self._put(data, _WRITE_EOI if eoi else 0, _whole_ms(timeout_s))
 
     def receive(
-        self, count: int, end_character: int | None, timeout_ms: int
+        self, count: int, end_character: int | None, *, timeout_s: float
     ) -> tuple[bytes, int]:
         """Up to `count` bytes from the addressed talker, until EOI or
         `end_character`, and what ended them (ENDED_BY_*).  A timeout
@@ -1148,8 +1157,9 @@ class Link:
             + bytes([end_character or 0])
         )
         self.auxiliary(_STANDBY)
+        timeout_ms = _whole_ms(timeout_s)
         self.device.write(self.model.bulk_out, request, timeout_ms)
-        deadline = time.monotonic() + timeout_ms / MS_PER_S
+        deadline = time.monotonic() + timeout_s
         try:
             reply = bytes(self.device.read(BULK_IN, _reply_size(count), timeout_ms))
         except usb.core.USBTimeoutError as error:
