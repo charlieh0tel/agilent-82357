@@ -52,6 +52,7 @@ from pyvisa_agilent82357.adapter import (
     MODEL_A,
     MODEL_B,
     MODELS,
+    PLACEHOLDER_SERIAL,
     READ_CHUNK,
     AdapterError,
     FirmwareNotFound,
@@ -184,12 +185,25 @@ def test_find_adapters(model: Model) -> None:
         )
 
 
-def test_an_adapter_with_no_ports_and_no_serial_says_neither() -> None:
+def test_an_adapter_with_no_ports_and_no_serial_says_so() -> None:
     bus = FakeBus(MODEL_A, serial=None)
     bus.adapter.port_numbers = None
     (found,) = find_adapters(bus)
-    assert (found.serial, found.path) == (None, (USB_BUS,))
-    assert str(found) == f"82357A, ready, USB bus 1 address {FIRST_ADDRESS}"
+    assert (found.serial, found.path, found.named) == (None, (USB_BUS,), False)
+    assert str(found) == (
+        f"82357A, ready, serial not read, USB bus 1 address {FIRST_ADDRESS}"
+    )
+
+
+def test_the_firmware_s_placeholder_is_no_serial_of_an_adapter_s_own() -> None:
+    (found,) = find_adapters(FakeBus(MODEL_B, serial=PLACEHOLDER_SERIAL))
+    assert (found.serial, found.named) == ("US12345678", False)
+    assert str(found) == (
+        "82357B, ready, serial US12345678 (the firmware's placeholder),"
+        f" USB bus 1 port 1 address {FIRST_ADDRESS}"
+    )
+    (bare,) = find_adapters(FakeBus(MODEL_B, ready=False))
+    assert not bare.named
 
 
 def test_find_adapters_reads_the_serial_of_each_with_firmware() -> None:

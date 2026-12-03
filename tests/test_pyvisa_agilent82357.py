@@ -49,6 +49,7 @@ from pyvisa_agilent82357.adapter import (
     FIRMWARE_VARIABLE,
     MODEL_A,
     MODEL_B,
+    PLACEHOLDER_SERIAL,
     REPLY_BLOCK,
     AdapterError,
     State,
@@ -61,6 +62,7 @@ from pyvisa_agilent82357.highlevel import (
     INFINITE_TIMEOUT_MS,
     Agilent82357Library,
     board_order,
+    number_boards,
     parse_boards,
 )
 
@@ -840,8 +842,8 @@ def test_boards_assigned_by_serial_number(usb: FakeBus) -> None:
         assert usb.claimed == [my0, my2]
         with pytest.raises(
             VisaIOError,
-            match=r"no adapter is GPIB3 \(serial number MY9\).  Found: GPIB0: .*MY2"
-            ".*; GPIB7: .*MY0",
+            match=r"no adapter is GPIB3 \(serial number MY9\).  Found: GPIB7: .*MY0"
+            ".*; no board: .*MY1.*; GPIB0: .*MY2.* address 5$",
         ) as raised:
             rm.open_resource("GPIB3::INTFC")
         assert status_of(raised) == StatusCode.error_resource_not_found
@@ -872,7 +874,7 @@ def test_boards_assigned_by_the_environment(
     [
         (BY_SERIAL, {}),
         ("GPIB0=MY64433027", {0: "MY64433027"}),
-        (" gpib1=US12345678 , GPIB0=MY1 ", {1: "US12345678", 0: "MY1"}),
+        (" gpib1=MY51234567 , GPIB0=MY1 ", {1: "MY51234567", 0: "MY1"}),
     ],
 )
 def test_parse_boards(text: str, boards: dict[int, str]) -> None:
@@ -890,6 +892,10 @@ def test_parse_boards(text: str, boards: dict[int, str]) -> None:
         ("GPIB0=MY1,GPIB0=MY2", "GPIB0 is assigned twice"),
         ("GPIB0=MY1,GPIB1=MY1", "serial number MY1 is assigned twice"),
         ("/usr/lib/libvisa.so", "is not a board assignment"),
+        (
+            "GPIB0=MY1,GPIB1=US12345678",
+            "US12345678 is not an adapter's own serial number: the firmware",
+        ),
     ],
 )
 def test_a_malformed_assignment_is_refused(
@@ -905,16 +911,50 @@ def test_a_malformed_assignment_is_refused(
 
 
 def test_a_serial_number_two_adapters_say_cannot_be_assigned(usb: FakeBus) -> None:
-    usb.add(MODEL_B, serial="US12345678")
-    usb.add(MODEL_A, serial="US12345678")
-    with manager("GPIB0=US12345678,GPIB1=MY2") as rm:
-        with pytest.raises(AdapterError, match="2 adapters say serial number US1234"):
+    usb.add(MODEL_B, serial="MY7")
+    usb.add(MODEL_A, serial="MY7")
+    with manager("GPIB0=MY7,GPIB1=MY2") as rm:
+        with pytest.raises(AdapterError, match="2 adapters say serial number MY7"):
             rm.open_resource("GPIB1::INTFC")
         assert usb.claimed == []
     with manager() as rm:
         assert len(rm.list_resources("?*")) == 3
         rm.open_resource("GPIB2::INTFC")
         assert usb.claimed == [usb.ports[2].adapter]
+
+
+def test_adapters_with_no_serial_of_their_own_are_numbered_last_by_port(
+    usb: FakeBus,
+) -> None:
+    placeholder = usb.add(MODEL_B, serial=PLACEHOLDER_SERIAL)
+    unread = usb.add(MODEL_A, serial=None)
+    later = usb.add(MODEL_A, serial="ZZ9")
+    found = find_adapters(usb)
+    assert [a.named for a in found] == [True, False, False, True]
+    assert [a.device for a in board_order(reversed(found))] == [
+        usb.adapter,
+        later.adapter,
+        placeholder.adapter,
+        unread.adapter,
+    ]
+    assert number_boards(found, {}) == dict(enumerate(board_order(found)))
+    with manager() as rm:
+        assert len(rm.list_resources("?*")) == 4
+        rm.open_resource("GPIB2::INTFC")
+        assert usb.claimed == [placeholder.adapter]
+    # Named, the others are boards; these two are not, and it says why.
+    with (
+        manager("GPIB0=MY2,GPIB1=MY9") as rm,
+        pytest.raises(VisaIOError) as raised,
+    ):
+        rm.open_resource("GPIB1::INTFC")
+    said = str(raised.value)
+    assert "no board: 82357B, ready, serial US12345678 (the firmware's" in said
+    assert "no board: 82357A, ready, serial not read," in said
+    assert said.endswith(
+        "An adapter with no serial number of its own cannot be assigned a"
+        " board; 'by-serial' numbers it by its USB port"
+    )
 
 
 def test_adapters_without_firmware_are_uploaded_to_before_they_are_numbered(

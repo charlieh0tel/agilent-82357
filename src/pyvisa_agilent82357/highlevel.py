@@ -8,17 +8,19 @@ adapter's docstring says what of the link was tried on adapters.
 Boards.  The board number names an adapter.
 
 - Unless told otherwise, the adapters are numbered from 0 in the order of
-  their USB serial-number strings; those with the same string, or with
-  none read, follow in the order of their USB bus and ports.  The numbers
-  do not change with the port an adapter is in or the order they were
-  plugged in.  They do change when an adapter with an earlier serial
-  number is added or removed.  Two adapters whose EEPROMs hold no serial
-  number both say "US12345678" and are numbered by port.
+  their USB serial-number strings.  After them, in the order of their USB
+  bus and ports, come those with no serial number of their own: one whose
+  EEPROM holds none, which says the firmware's placeholder "US12345678",
+  and one whose string cannot be read.  The numbers of the first kind do
+  not change with the port an adapter is in or the order they were
+  plugged in; those of the second do.  All change when an adapter with an
+  earlier serial number is added or removed.
 - The part of the ResourceManager argument before `@` gives each board its
-  serial number: `"GPIB0=MY64433027,GPIB1=US12345678@agilent82357"`.  With
+  serial number: `"GPIB0=MY64433027,GPIB1=MY51234567@agilent82357"`.  With
   nothing before `@`, the environment variable AGILENT_82357_BOARDS is
-  read in the same form.  Only the boards named are then there; a serial
-  number that two adapters say is refused.  A malformed assignment raises
+  read in the same form.  Only the boards named are then there.  The
+  placeholder cannot be assigned, as it names no one adapter, nor can a
+  serial number that two adapters say.  A malformed assignment raises
   ValueError (OSError, pyvisa's, when it is the variable's).
 - An adapter without firmware has no serial number: which board it is
   cannot be known before the upload, nor which of two of a model it is.
@@ -139,6 +141,7 @@ from pyvisa_agilent82357.adapter import (
     GROUP_EXECUTE_TRIGGER,
     LOCAL_LOCKOUT,
     MAX_ADDRESS,
+    PLACEHOLDER_SERIAL,
     READ_CHUNK,
     SELECTED_DEVICE_CLEAR,
     AdapterError,
@@ -208,6 +211,13 @@ def parse_boards(text: str) -> dict[int, str]:
                 " serial number"
             )
         board, serial = int(match[1]), match[2]
+        if serial == PLACEHOLDER_SERIAL:
+            raise ValueError(
+                f"{text!r}: {serial} is not an adapter's own serial number:"
+                " the firmware says it for every adapter whose EEPROM holds"
+                " none.  Such an adapter is told from another only by its"
+                f" USB port, which {BY_SERIAL!r} numbers it by"
+            )
         if board in boards:
             raise ValueError(f"{text!r}: GPIB{board} is assigned twice")
         if serial in boards.values():
@@ -217,9 +227,37 @@ def parse_boards(text: str) -> dict[int, str]:
 
 
 def board_order(adapters: Iterable[FoundAdapter]) -> list[FoundAdapter]:
-    """The adapters in the order of the default numbering: by serial
-    number, those with the same or none by USB bus and ports."""
-    return sorted(adapters, key=lambda a: (a.serial is None, a.serial or "", a.path))
+    """The adapters in the order of the default numbering: those with a
+    serial number of their own by it, then the others (the firmware's
+    placeholder, or none read) by USB bus and ports."""
+    return sorted(
+        adapters,
+        key=lambda a: (0, a.serial or "", a.path) if a.named else (1, "", a.path),
+    )
+
+
+def number_boards(
+    adapters: Iterable[FoundAdapter], serials: dict[int, str]
+) -> dict[int, FoundAdapter]:
+    """Board number -> its adapter: as `serials` (parse_boards()) assigns
+    them, those of its boards whose adapter is there; with no `serials`,
+    all in board_order().  Raises AdapterError for a serial number that
+    two adapters say."""
+    ordered = board_order(adapters)
+    if not serials:
+        return dict(enumerate(ordered))
+    boards = {}
+    for board, serial in serials.items():
+        said = [adapter for adapter in ordered if adapter.serial == serial]
+        if len(said) > 1:
+            raise AdapterError(
+                f"GPIB{board}: {len(said)} adapters say serial number"
+                f" {serial}: {'; '.join(map(str, said))}.  Only the"
+                " default numbering tells them apart"
+            )
+        if said:
+            boards[board] = said[0]
+    return boards
 
 
 class _Refused(Exception):
@@ -626,44 +664,38 @@ class Agilent82357Library(VisaLibraryBase):
         except VisaIOError as error:
             self._fail(handle, StatusCode(error.error_code), "")
 
-    def _adapters(self) -> dict[int, FoundAdapter]:
-        """Board number -> its adapter, of those on the bus now, each
-        with firmware (uploaded here to any that had none)."""
-        found = board_order(ready_adapters(bus=self._bus))
-        if not self._serials:
-            return dict(enumerate(found))
-        boards = {}
-        for board, serial in self._serials.items():
-            said = [adapter for adapter in found if adapter.serial == serial]
-            if len(said) > 1:
-                raise AdapterError(
-                    f"GPIB{board}: {len(said)} adapters say serial number"
-                    f" {serial}: {'; '.join(map(str, said))}.  Only the"
-                    " default numbering tells them apart"
-                )
-            if said:
-                boards[board] = said[0]
-        return boards
+    def _adapters(self) -> tuple[dict[int, FoundAdapter], list[FoundAdapter]]:
+        """Board number -> its adapter, and every adapter on the bus now,
+        each with firmware (uploaded here to any that had none)."""
+        found = ready_adapters(bus=self._bus)
+        return number_boards(found, self._serials), found
 
     def _board(self, number: int, resource_name: str) -> _Board:
         """The board, brought up if it has not been."""
         if number in self._boards:
             return self._boards[number]
-        adapters = self._adapters()
+        adapters, every = self._adapters()
         if number not in adapters:
+            numbers = {id(adapter): board for board, adapter in adapters.items()}
             there = "; ".join(
-                f"GPIB{board}: {adapter}" for board, adapter in adapters.items()
+                (f"GPIB{numbers[id(a)]}: " if id(a) in numbers else "no board: ")
+                + str(a)
+                for a in board_order(every)
             )
-            wanted = (
-                f" (serial number {self._serials[number]})"
-                if number in self._serials
-                else ""
-            )
+            wanted = unnamed = ""
+            if number in self._serials:
+                wanted = f" (serial number {self._serials[number]})"
+                if not all(adapter.named for adapter in every):
+                    unnamed = (
+                        ".  An adapter with no serial number of its own cannot"
+                        f" be assigned a board; {BY_SERIAL!r} numbers it by its"
+                        " USB port"
+                    )
             self._fail(
                 None,
                 StatusCode.error_resource_not_found,
                 f"{resource_name}: no adapter is GPIB{number}{wanted}."
-                f"  Found: {there or 'none'}",
+                f"  Found: {there or 'none'}{unnamed}",
             )
         found = adapters[number]
         for board in self._boards.values():
@@ -805,7 +837,7 @@ class Agilent82357Library(VisaLibraryBase):
         resource expression.  No instrument is listed.  Firmware is
         uploaded to any adapter that has none."""
         return rname.filter(
-            (f"GPIB{board}::INTFC" for board in sorted(self._adapters())), query
+            (f"GPIB{board}::INTFC" for board in sorted(self._adapters()[0])), query
         )
 
     def read(self, session: VISASession, count: int) -> tuple[bytes, StatusCode]:

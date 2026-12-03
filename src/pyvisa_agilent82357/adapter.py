@@ -108,7 +108,8 @@ refused.
 
 Several adapters.  An adapter with firmware has a USB serial-number
 string: the firmware's, 10 characters it takes from the adapter's EEPROM,
-"US12345678" if the EEPROM has none (docs/agilent_82357_protocol.md).
+"US12345678" if the EEPROM has none (docs/agilent_82357_protocol.md),
+which tells no adapter from another.
 One without firmware has no such string, and all of a model are then
 alike but for the USB port they are in.  find_adapters() reads the string of each
 adapter that has its firmware, by a control request on a handle of its
@@ -194,6 +195,9 @@ FIRMWARE_DIRS = (
     Path("/usr/share/usb/agilent_82357a"),
 )
 FIRMWARE_SOURCE = "https://github.com/fmhess/linux_gpib_firmware (agilent_82357a/)"
+# The serial-number string the firmware says when the adapter's EEPROM
+# holds none.
+PLACEHOLDER_SERIAL = "US12345678"
 # How long an adapter may be off the bus after an upload.
 REENUMERATION_TIMEOUT_S = 10.0
 REENUMERATION_POLL_S = 0.1
@@ -569,6 +573,12 @@ class FoundAdapter:
     serial: str | None = None
 
     @property
+    def named(self) -> bool:
+        """Whether the adapter has a serial number of its own: one that is
+        read and is not the firmware's placeholder."""
+        return self.serial not in (None, PLACEHOLDER_SERIAL)
+
+    @property
     def path(self) -> tuple[int, ...]:
         """Where the adapter is plugged in: its USB bus, then the ports
         from the root hub down, if the backend says."""
@@ -578,11 +588,20 @@ class FoundAdapter:
         bus, *ports = self.path
         return (
             f"{self.model.name}, {self.state},"
-            + (f" serial {self.serial}," if self.serial else "")
+            + self._serial_said()
             + f" USB bus {bus}"
             + (f" port {'.'.join(map(str, ports))}" if ports else "")
             + f" address {self.device.address}"
         )
+
+    def _serial_said(self) -> str:
+        if self.state is State.BARE:
+            return ""
+        if self.serial is None:
+            return " serial not read,"
+        if self.serial == PLACEHOLDER_SERIAL:
+            return f" serial {self.serial} (the firmware's placeholder),"
+        return f" serial {self.serial},"
 
 
 def _scan(bus: UsbBus, model: Model | None = None) -> list[FoundAdapter]:
