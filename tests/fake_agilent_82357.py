@@ -1,0 +1,369 @@
+"""A fake 82357A or 82357B behind a fake USB bus, for tests.
+
+Made from the same reading of the protocol as agilent_82357 (its module
+docstring gives the sources), so it checks the driver against that reading,
+not against an adapter.
+"""
+
+from collections import deque
+from collections.abc import Callable, Sequence
+from typing import Any
+
+import usb.core
+
+from ee_instruments.agilent_82357 import (
+    BULK_IN,
+    ENDED_BY_ABORT,
+    ENDED_BY_CHARACTER,
+    ENDED_BY_COUNT,
+    ENDED_BY_EOI,
+    VENDOR_ID,
+    Model,
+    UsbDevice,
+)
+
+# bmRequestType of a vendor request, to and from the device.
+VENDOR_OUT = 0x40
+VENDOR_IN = 0xC0
+# EZ-USB's write to RAM, and the firmware's request with its two wValues.
+WRITE_RAM = 0xA0
+TRANSFER = 0x04
+ABORT = 0xA0
+STATUS = 0xB0
+# Bulk commands.
+WRITE_BUS = 0x01
+READ_BUS = 0x03
+WRITE_REGISTERS = 0x04
+READ_REGISTERS = 0x05
+# Registers: the 9914's auxiliary command (written) and address status
+# (read), the firmware's hardware control.
+AUXILIARY = 3
+ADDRESS_STATUS = 2
+HARDWARE = 0x0A
+# Auxiliary commands that move ATN, and its bit in the address status.
+STANDBY = 0x0B
+TAKE_CONTROL = 0x0C
+ATN = 0x20
+# The hardware control register at power-up; an arbitrary value.
+HARDWARE_AT_RESET = 0xA8
+# Flags of a bus write and of a bus read.
+WRITE_EOI = 0x01
+WRITE_ATN = 0x10
+READ_UNTIL_CHARACTER = 0x04
+# An interrupt packet saying a write is complete.
+WRITE_COMPLETE = bytes([0x02, 0, 0, 0, 0, 0, 0, 0])
+# Bus commands.
+LISTEN = 0x20
+TALK = 0x40
+UNLISTEN = 0x3F
+SELECTED_DEVICE_CLEAR = 0x04
+ADDRESSES = range(31)
+# The USB address a fake bus gives its first device.
+FIRST_ADDRESS = 5
+
+
+def timed_out() -> Exception:
+    error: Exception = usb.core.USBTimeoutError("timed out")
+    return error
+
+
+class FakeInstrument:
+    """An instrument on the fake GPIB.  Each message it hears goes to
+    `answer`, whose reply, if any, it says next, EOI on its last byte."""
+
+    def __init__(self, answer: Callable[[bytes], bytes | None] | None = None) -> None:
+        self.answer = answer
+        # Every message heard, in order.
+        self.heard: list[bytes] = []
+        # Messages waiting to be read.
+        self.output: deque[bytes] = deque()
+        self.clears = 0
+
+    def hear(self, message: bytes) -> None:
+        self.heard.append(message)
+        if self.answer and (reply := self.answer(message)) is not None:
+            self.output.append(reply)
+
+    def clear(self) -> None:
+        self.clears += 1
+        self.output.clear()
+
+
+class FakeAdapter:
+    """An adapter as a pyusb device: the EZ-USB loader while it has no
+    firmware, the firmware's commands once it has.
+
+    `instruments` are on its bus by primary address.  A write to an address
+    with no instrument never completes.  A read with nothing to read never
+    answers, until it is aborted.
+    """
+
+    idVendor = VENDOR_ID
+
+    def __init__(
+        self,
+        model: Model,
+        *,
+        ready: bool,
+        address: int = FIRST_ADDRESS,
+        released: Callable[[], None] | None = None,
+        instruments: dict[int, FakeInstrument] | None = None,
+    ) -> None:
+        self.model = model
+        self.ready = ready
+        self.idProduct = model.ready_id if ready else model.bare_id
+        self.bus = 1
+        self.address = address
+        # Called when the loader lets the CPU run.
+        self._released = released
+        self.instruments = {} if instruments is None else instruments
+        # Loader: each (address, bytes) written to RAM while the CPU was
+        # held, and each value written to CPUCS.
+        self.ram: list[tuple[int, bytes]] = []
+        self.cpucs: list[int] = []
+        # Firmware: each (register, value) written, in order.
+        self.register_writes: list[tuple[int, int]] = []
+        self.registers: dict[int, int] = {HARDWARE: HARDWARE_AT_RESET}
+        self.atn = False
+        # Each run of bus commands, and each (data, EOI) sent.
+        self.commands: list[bytes] = []
+        self.sent: list[tuple[bytes, bool]] = []
+        # Each bus read asked for: (count, flags, end character).
+        self.reads: list[tuple[int, int, int]] = []
+        # wIndex of each abort.
+        self.aborts: list[int] = []
+        self.listeners: set[int] = set()
+        self.talker: int | None = None
+        # The message being read from the talker, not yet all taken.
+        self._saying = b""
+        # A bus read that has not answered: (count, flags, end character).
+        self._pending: tuple[int, int, int] | None = None
+        self._bulk_in: deque[bytes] = deque()
+        self._interrupts: deque[bytes] = deque()
+        self._written = 0
+
+    def ctrl_transfer(
+        self,
+        bmRequestType: int,
+        bRequest: int,
+        wValue: int = 0,
+        wIndex: int = 0,
+        data_or_wLength: Any = None,
+        timeout: int | None = None,
+    ) -> Any:
+        assert timeout
+        if not self.ready:
+            assert (bmRequestType, bRequest, wIndex) == (VENDOR_OUT, WRITE_RAM, 0)
+            return self._load(wValue, bytes(data_or_wLength))
+        assert (bmRequestType, bRequest) == (VENDOR_IN, TRANSFER)
+        if wValue == STATUS:
+            assert data_or_wLength == 8
+            return (
+                bytes([~STATUS & 0xFF, 0])
+                + self._written.to_bytes(4, "little")
+                + b"\0\0"
+            )
+        assert wValue == ABORT and data_or_wLength == 2
+        self.aborts.append(wIndex)
+        if self._pending is not None and wIndex:
+            self._bulk_in.append(bytes([ENDED_BY_ABORT]))
+        self._pending = None
+        return bytes([~ABORT & 0xFF, 0])
+
+    def _load(self, address: int, data: bytes) -> int:
+        if address == self.model.cpucs:
+            self.cpucs.append(data[0])
+            if self.cpucs[-2:] == [1, 0] and self._released:
+                self._released()
+        else:
+            assert self.cpucs[-1:] == [1], "RAM written while the CPU runs"
+            self.ram.append((address, data))
+        return len(data)
+
+    def write(self, endpoint: int, data: bytes, timeout: int | None = None) -> int:
+        assert self.ready and timeout and endpoint == self.model.bulk_out
+        command, body = data[0], data[1:]
+        if command == WRITE_REGISTERS:
+            pairs = body[1:]
+            assert len(pairs) == 2 * body[0] <= 62
+            for register, value in zip(pairs[::2], pairs[1::2], strict=True):
+                self._write_register(register, value)
+            self._bulk_in.append(bytes([~command & 0xFF, 0]))
+        elif command == READ_REGISTERS:
+            assert len(body) == 1 + body[0]
+            values = bytes(self._read_register(register) for register in body[1:])
+            self._bulk_in.append(bytes([~command & 0xFF, 0]) + values)
+        elif command == WRITE_BUS:
+            flags, count = body[2], int.from_bytes(body[3:7], "little")
+            assert count == len(body[7:])
+            self._write_bus(body[7:], flags)
+        elif command == READ_BUS:
+            assert len(body) == 8
+            self._pending = (int.from_bytes(body[3:7], "little"), body[2], body[7])
+            self.reads.append(self._pending)
+        else:
+            raise AssertionError(f"bulk command {command:#04x}")
+        return len(data)
+
+    def _write_register(self, register: int, value: int) -> None:
+        self.register_writes.append((register, value))
+        if register != AUXILIARY:
+            self.registers[register] = value
+        elif value == TAKE_CONTROL:
+            self.atn = True
+        elif value == STANDBY:
+            self.atn = False
+
+    def _read_register(self, register: int) -> int:
+        if register == ADDRESS_STATUS:
+            return ATN if self.atn else 0
+        return self.registers[register]
+
+    def _write_bus(self, data: bytes, flags: int) -> None:
+        if flags & WRITE_ATN:
+            assert self.atn, "bus commands without ATN"
+            self.commands.append(data)
+            for code in data:
+                self._command(code)
+        else:
+            assert not self.atn, "data with ATN"
+            eoi = bool(flags & WRITE_EOI)
+            self.sent.append((data, eoi))
+            heard = [a for a in self.listeners if a in self.instruments]
+            if not heard:
+                return
+            for address in heard:
+                self.instruments[address].hear(data)
+        self._written = len(data)
+        self._interrupts.append(WRITE_COMPLETE)
+
+    def _command(self, code: int) -> None:
+        if code == UNLISTEN:
+            self.listeners.clear()
+        elif code & ~0x1F == LISTEN:
+            self.listeners.add(code & 0x1F)
+        elif code & ~0x1F == TALK:
+            if self.talker != code & 0x1F:
+                self._saying = b""
+            self.talker = code & 0x1F
+        elif code == SELECTED_DEVICE_CLEAR:
+            for address in self.listeners & self.instruments.keys():
+                self.instruments[address].clear()
+                if address == self.talker:
+                    self._saying = b""
+        else:
+            raise AssertionError(f"bus command {code:#04x}")
+
+    def _answer_read(self) -> bytes | None:
+        """The reply to the pending read, if the talker has anything."""
+        assert self._pending is not None and not self.atn
+        count, flags, character = self._pending
+        talker = self.instruments.get(self.talker) if self.talker is not None else None
+        if not self._saying and talker and talker.output:
+            self._saying = talker.output.popleft()
+        if not self._saying:
+            return None
+        data = self._saying[:count]
+        ended = 0
+        if flags & READ_UNTIL_CHARACTER and character in data:
+            data = data[: data.index(character) + 1]
+            ended |= ENDED_BY_CHARACTER
+        self._saying = self._saying[len(data) :]
+        if not self._saying:
+            ended |= ENDED_BY_EOI
+        if len(data) == count:
+            ended |= ENDED_BY_COUNT
+        self._pending = None
+        return data + bytes([ended])
+
+    def read(
+        self, endpoint: int, size_or_buffer: int, timeout: int | None = None
+    ) -> Any:
+        assert self.ready and timeout
+        if endpoint == self.model.interrupt_in:
+            if not self._interrupts:
+                raise timed_out()
+            return self._interrupts.popleft()
+        assert endpoint == BULK_IN
+        if not self._bulk_in and self._pending is not None:
+            assert size_or_buffer == self._pending[0] + 1
+            if (reply := self._answer_read()) is not None:
+                self._bulk_in.append(reply)
+        if not self._bulk_in:
+            raise timed_out()
+        assert len(self._bulk_in[0]) <= size_or_buffer
+        return self._bulk_in.popleft()
+
+    @property
+    def unread(self) -> int:
+        """Bulk-in replies and interrupt packets nobody took."""
+        return len(self._bulk_in) + len(self._interrupts)
+
+
+class FakeBus:
+    """A USB bus with one adapter, which leaves and comes back at the next
+    address when its loader lets the CPU run: with firmware after
+    `uploads_needed` uploads, the model's count unless given, and after
+    `absent` polls of the bus.  With `returns` false it never comes back.
+    `instruments`, by primary address, are on the GPIB of each."""
+
+    def __init__(
+        self,
+        model: Model,
+        *,
+        ready: bool = True,
+        absent: int = 2,
+        returns: bool = True,
+        uploads_needed: int | None = None,
+    ) -> None:
+        self.model = model
+        self.uploads_needed = (
+            model.uploads if uploads_needed is None else uploads_needed
+        )
+        self.instruments: dict[int, FakeInstrument] = {}
+        self.absent = absent
+        self.returns = returns
+        self.uploads = 0
+        # Every device there has been, the latest last.
+        self.history: list[FakeAdapter] = []
+        self.claimed: list[UsbDevice] = []
+        self.released: list[UsbDevice] = []
+        # Polls of the bus still to answer with nothing.
+        self._away = 0
+        self._present = True
+        self._plug(ready)
+
+    def _plug(self, ready: bool) -> None:
+        self.history.append(
+            FakeAdapter(
+                self.model,
+                ready=ready,
+                address=FIRST_ADDRESS + len(self.history),
+                released=self._unplug,
+                instruments=self.instruments,
+            )
+        )
+
+    def _unplug(self) -> None:
+        self.uploads += 1
+        self._away = self.absent
+        self._present = self.returns
+        self._plug(self.uploads >= self.uploads_needed)
+
+    @property
+    def adapter(self) -> FakeAdapter:
+        return self.history[-1]
+
+    def devices(self) -> Sequence[UsbDevice]:
+        if not self._present:
+            return []
+        if self._away:
+            self._away -= 1
+            return []
+        return [self.adapter]
+
+    def claim(self, device: UsbDevice) -> None:
+        self.claimed.append(device)
+
+    def release(self, device: UsbDevice) -> None:
+        self.released.append(device)

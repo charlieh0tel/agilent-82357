@@ -1,0 +1,503 @@
+from pathlib import Path
+
+import pytest
+import pyvisa
+from fake_agilent_82357 import (
+    AUXILIARY,
+    FIRST_ADDRESS,
+    HARDWARE,
+    HARDWARE_AT_RESET,
+    LISTEN,
+    SELECTED_DEVICE_CLEAR,
+    STANDBY,
+    TAKE_CONTROL,
+    TALK,
+    UNLISTEN,
+    FakeAdapter,
+    FakeBus,
+    FakeInstrument,
+)
+from fake_scpi import FakeResource
+from pyvisa.constants import StatusCode
+
+from ee_instruments import agilent_82357
+from ee_instruments.agilent_82357 import (
+    DEFAULT_ADDRESS,
+    FIRMWARE_VARIABLE,
+    MODEL_A,
+    MODEL_B,
+    MODELS,
+    READ_CHUNK,
+    AdapterError,
+    Agilent82357,
+    FirmwareNotFound,
+    GpibResource,
+    HexRecord,
+    Model,
+    State,
+    find_adapters,
+    firmware_path,
+    load_firmware,
+    parse_intel_hex,
+    parse_resource_name,
+)
+from ee_instruments.scpi import MS_PER_S, Resource, ScpiInstrument
+
+# The instrument's primary address, and its resource.
+ADDRESS = 11
+RESOURCE = f"GPIB0::{ADDRESS}::INSTR"
+# Two data records and the end, as a firmware file.
+FIRMWARE = ":03000000020B2FC1\n:0400100001020304E2\n:00000001FF\n"
+RECORDS = [HexRecord(0x0000, b"\x02\x0b\x2f"), HexRecord(0x0010, b"\x01\x02\x03\x04")]
+# Bus commands that address the instrument to listen, and to talk.
+TO_LISTEN = bytes([UNLISTEN, TALK | DEFAULT_ADDRESS, LISTEN | ADDRESS])
+TO_TALK = bytes([UNLISTEN, LISTEN | DEFAULT_ADDRESS, TALK | ADDRESS])
+# The firmware's registers and values the bring-up is checked by.
+LEDS = 0x0B
+PROTOCOL = 0x0D
+ADDRESS_REG = 4
+SYSTEM_CONTROLLER = 0x02
+IFC_ON = 0x8F
+IFC_OFF = 0x0F
+REN_ON = 0x90
+CHIP_RESET_ON = 0x80
+FLUSH = 1
+
+
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(agilent_82357, "REENUMERATION_POLL_S", 0.0)
+    monkeypatch.setattr(agilent_82357, "RESET_S", 0.0)
+    monkeypatch.setattr(agilent_82357, "INTERFACE_CLEAR_S", 0.0)
+
+
+@pytest.fixture
+def firmware(tmp_path: Path) -> Path:
+    path = tmp_path / "firmware.hex"
+    path.write_text(FIRMWARE)
+    return path
+
+
+def opened(
+    model: Model = MODEL_A,
+) -> tuple[FakeAdapter, FakeInstrument, GpibResource]:
+    """A ready adapter with an instrument at ADDRESS, and its resource."""
+    bus = FakeBus(model)
+    instrument = bus.instruments[ADDRESS] = FakeInstrument()
+    resource = Agilent82357(bus=bus).open_resource(RESOURCE)
+    return bus.adapter, instrument, resource
+
+
+def test_parse_intel_hex() -> None:
+    assert parse_intel_hex(FIRMWARE) == RECORDS
+    assert parse_intel_hex("\r\n".join(FIRMWARE.split()) + "\r\n\r\n") == RECORDS
+    assert parse_intel_hex(":00000001FF") == []
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("03000000020B2FC1\n:00000001FF\n", "line 1: no leading colon"),
+        (":03000000020B2FC2\n:00000001FF\n", "line 1: bad checksum"),
+        (":0300000002GG2FC1\n:00000001FF\n", "line 1: not hexadecimal"),
+        (":03000000020BC1\n:00000001FF\n", "line 1: wrong length"),
+        (":0000\n", "line 1: wrong length"),
+        (":020000040800F2\n:00000001FF\n", "line 1: record type 4 not supported"),
+        (":00000001FF\n:03000000020B2FC1\n", "line 2: after the end record"),
+        (":03000000020B2FC1\n", "no end record"),
+    ],
+)
+def test_parse_intel_hex_refuses(text: str, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        parse_intel_hex(text)
+
+
+@pytest.mark.parametrize(
+    ("name", "address"),
+    [
+        ("GPIB0::11::INSTR", 11),
+        ("gpib0::0::instr", 0),
+        ("GPIB::30::INSTR", 30),
+        ("GPIB0::7", 7),
+    ],
+)
+def test_parse_resource_name(name: str, address: int) -> None:
+    assert parse_resource_name(name) == address
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "GPIB1::11::INSTR",
+        "GPIB0::31::INSTR",
+        "GPIB0::11::1::INSTR",
+        "GPIB0::-1::INSTR",
+        "GPIB0::INSTR",
+        "TCPIP::e5810a::gpib0,11::INSTR",
+        "GPIB0::11::INTFC",
+    ],
+)
+def test_parse_resource_name_refuses(name: str) -> None:
+    with pytest.raises(ValueError, match="GPIB0::<address>::INSTR|primary address"):
+        parse_resource_name(name)
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_find_adapters(model: Model) -> None:
+    for ready, state in ((False, State.BARE), (True, State.READY)):
+        (found,) = find_adapters(FakeBus(model, ready=ready))
+        assert (found.model, found.state) == (model, state)
+        assert str(found) == f"{model.name}, {state}, USB bus 1 address {FIRST_ADDRESS}"
+
+
+def test_find_adapters_skips_other_products() -> None:
+    bus = FakeBus(MODEL_A)
+    bus.adapter.idProduct = 0x17B2
+    assert find_adapters(bus) == []
+
+
+def test_firmware_path(
+    tmp_path: Path, firmware: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    named = tmp_path / MODEL_B.firmware_name
+    named.write_text(FIRMWARE)
+    assert firmware_path(MODEL_B, firmware) == firmware
+    assert firmware_path(MODEL_B, tmp_path) == named
+    monkeypatch.setenv(FIRMWARE_VARIABLE, str(tmp_path))
+    assert firmware_path(MODEL_B) == named
+    monkeypatch.delenv(FIRMWARE_VARIABLE)
+    monkeypatch.setattr(agilent_82357, "FIRMWARE_DIRS", (tmp_path / "no", tmp_path))
+    assert firmware_path(MODEL_B) == named
+
+
+def test_firmware_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(FIRMWARE_VARIABLE, raising=False)
+    monkeypatch.setattr(agilent_82357, "FIRMWARE_DIRS", (tmp_path,))
+    bus = FakeBus(MODEL_A, ready=False)
+    with pytest.raises(FirmwareNotFound, match="82357a_fw.hex in https://github.com"):
+        load_firmware(bus=bus)
+    assert bus.adapter.cpucs == []
+
+
+def test_upload_82357a(firmware: Path) -> None:
+    bus = FakeBus(MODEL_A, ready=False)
+    bare = bus.adapter
+    found = load_firmware(firmware, bus=bus)
+    assert bare.cpucs == [1, 0]
+    assert bare.ram == [(r.address, r.data) for r in RECORDS]
+    assert bus.released == [bare]
+    assert (found.state, found.device) == (State.READY, bus.adapter)
+    assert found.device.address == FIRST_ADDRESS + 1
+
+
+def test_upload_82357b_takes_two(firmware: Path) -> None:
+    bus = FakeBus(MODEL_B, ready=False)
+    found = load_firmware(firmware, bus=bus)
+    first, second, ready = bus.history
+    assert first.ram == second.ram == [(r.address, r.data) for r in RECORDS]
+    assert first.cpucs == second.cpucs == [1, 0]
+    assert bus.released == [first, second]
+    assert (found.state, found.device) == (State.READY, ready)
+
+
+def test_upload_not_needed() -> None:
+    bus = FakeBus(MODEL_B)
+    assert load_firmware(bus=bus).device is bus.adapter
+    assert bus.uploads == 0
+
+
+def test_upload_never_comes_back(
+    firmware: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(agilent_82357, "REENUMERATION_TIMEOUT_S", 0.01)
+    with pytest.raises(AdapterError, match="not back on the bus"):
+        load_firmware(firmware, bus=FakeBus(MODEL_A, ready=False, returns=False))
+
+
+def test_upload_leaves_it_bare(firmware: Path) -> None:
+    bus = FakeBus(MODEL_B, ready=False, uploads_needed=3)
+    with pytest.raises(AdapterError, match="no firmware.*after 2 uploads"):
+        load_firmware(firmware, bus=bus)
+
+
+def test_upload_refuses_external_memory(tmp_path: Path) -> None:
+    path = tmp_path / "big.hex"
+    path.write_text(":011B4000AAFA\n:00000001FF\n")
+    bus = FakeBus(MODEL_A, ready=False)
+    with pytest.raises(ValueError, match="beyond the 82357A's RAM"):
+        load_firmware(path, bus=bus)
+    assert bus.adapter.cpucs == []
+
+
+def test_two_adapters() -> None:
+    bus = FakeBus(MODEL_A)
+    both = [bus.adapter, FakeAdapter(MODEL_B, ready=True, address=9)]
+    bus.devices = lambda: both  # type: ignore[method-assign]
+    with pytest.raises(AdapterError, match="2 adapters found"):
+        Agilent82357(bus=bus).open_resource(RESOURCE)
+
+
+def test_no_adapter() -> None:
+    bus = FakeBus(MODEL_A)
+    bus.devices = list  # type: ignore[method-assign]
+    with pytest.raises(AdapterError, match="no 82357A or 82357B found"):
+        Agilent82357(bus=bus).open_resource(RESOURCE)
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_bring_up(model: Model) -> None:
+    bus = FakeBus(model)
+    adapter = bus.adapter
+    with Agilent82357(address=3, bus=bus) as manager:
+        assert adapter.register_writes == []
+        resource = manager.open_resource(RESOURCE)
+        assert isinstance(resource, Resource)
+        assert bus.claimed == [adapter]
+        writes = adapter.register_writes
+        assert writes[:2] == [(LEDS, 0x20), (0x0C, 0x01)]
+        assert (0x0E, 38) in writes
+        assert (ADDRESS_REG, 3) in writes
+        assert (PROTOCOL, 0x01) in writes
+        hardware = (HARDWARE_AT_RESET & ~0x07) | 0x01 | 0x04 | SYSTEM_CONTROLLER
+        assert writes[-5:] == [
+            (AUXILIARY, 0x11),
+            (HARDWARE, hardware),
+            (AUXILIARY, IFC_ON),
+            (AUXILIARY, IFC_OFF),
+            (AUXILIARY, REN_ON),
+        ]
+        count = len(writes)
+        manager.open_resource("GPIB0::12::INSTR")
+        assert len(adapter.register_writes) == count
+    assert adapter.register_writes[count:] == [
+        (AUXILIARY, CHIP_RESET_ON),
+        (HARDWARE, hardware & ~0x01),
+        (PROTOCOL, 0),
+        (0, 0),
+        (1, 0),
+        (LEDS, 0),
+    ]
+    assert bus.released == [adapter]
+    assert adapter.unread == 0
+
+
+def test_open_uploads_first(firmware: Path) -> None:
+    bus = FakeBus(MODEL_B, ready=False)
+    Agilent82357(firmware, bus=bus).open_resource(RESOURCE)
+    assert bus.uploads == 2
+    assert bus.claimed == [bus.adapter]
+    assert bus.adapter.register_writes
+
+
+def test_open_resource_refuses() -> None:
+    manager = Agilent82357(bus=FakeBus(MODEL_A))
+    with pytest.raises(ValueError, match="the adapter's own address"):
+        manager.open_resource(f"GPIB0::{DEFAULT_ADDRESS}::INSTR")
+    with pytest.raises(TypeError, match="unknown settings"):
+        manager.open_resource(RESOURCE, chunk_size=1)
+    with pytest.raises(ValueError, match="primary address 31"):
+        Agilent82357(address=31, bus=FakeBus(MODEL_A))
+
+
+def test_open_resource_settings() -> None:
+    resource = Agilent82357(bus=FakeBus(MODEL_A)).open_resource(
+        RESOURCE, read_termination="\n", write_termination="\r\n", timeout=500
+    )
+    assert resource.read_termination == "\n"
+    assert resource.write_termination == "\r\n"
+    assert resource.timeout == 500
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_write(model: Model) -> None:
+    adapter, instrument, resource = opened(model)
+    before = len(adapter.register_writes)
+    assert resource.write("*RST") == 4
+    assert adapter.commands == [TO_LISTEN]
+    assert adapter.sent == [(b"*RST", True)]
+    assert instrument.heard == [b"*RST"]
+    assert adapter.register_writes[before:] == [
+        (AUXILIARY, TAKE_CONTROL),
+        (AUXILIARY, STANDBY),
+    ]
+    assert adapter.unread == 0
+
+
+def test_write_termination() -> None:
+    adapter, instrument, resource = opened()
+    resource.write_termination = "\n"
+    assert resource.write("CF?;") == 5
+    assert instrument.heard == [b"CF?;\n"]
+    assert resource.write("") == 1
+    resource.write_termination = ""
+    assert resource.write("") == 0
+    assert instrument.heard == [b"CF?;\n", b"\n"]
+
+
+def test_write_to_no_listener_times_out() -> None:
+    resource = Agilent82357(bus=FakeBus(MODEL_A)).open_resource(RESOURCE)
+    with pytest.raises(pyvisa.errors.VisaIOError) as raised:
+        resource.write("*RST")
+    assert raised.value.error_code == StatusCode.error_timeout
+
+
+def test_write_timeout_aborts() -> None:
+    bus = FakeBus(MODEL_A)
+    resource = Agilent82357(bus=bus).open_resource(RESOURCE, timeout=50)
+    with pytest.raises(pyvisa.errors.VisaIOError):
+        resource.write("*RST")
+    assert bus.adapter.aborts == [0]
+    bus.instruments[ADDRESS] = instrument = FakeInstrument()
+    resource.write("*CLS")
+    assert instrument.heard == [b"*CLS"]
+
+
+def test_read_ended_by_eoi() -> None:
+    adapter, instrument, resource = opened()
+    instrument.output.append(b"+1.5E+00\n")
+    assert resource.read() == "+1.5E+00\n"
+    assert adapter.commands == [TO_TALK]
+    assert adapter.reads == [(READ_CHUNK, 0x03, 0)]
+    assert adapter.register_writes[-2:] == [
+        (AUXILIARY, STANDBY),
+        (AUXILIARY, TAKE_CONTROL),
+    ]
+    assert adapter.unread == 0
+
+
+def test_read_ended_by_termination() -> None:
+    adapter, instrument, resource = opened()
+    resource.read_termination = "\r\n"
+    instrument.output.append(b"one\r\ntwo\r\n")
+    assert resource.read() == "one"
+    assert adapter.reads == [(READ_CHUNK, 0x07, ord("\n"))]
+    assert resource.read() == "two"
+
+
+def test_read_longer_than_a_chunk(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(agilent_82357, "READ_CHUNK", 4)
+    adapter, instrument, resource = opened()
+    instrument.output.append(b"0123456789")
+    instrument.output.append(b"abcd")
+    assert resource.read() == "0123456789"
+    assert [count for count, _, _ in adapter.reads] == [4, 4, 4]
+    assert adapter.commands == [TO_TALK]
+    assert resource.read() == "abcd"
+
+
+def test_read_bytes() -> None:
+    adapter, instrument, resource = opened()
+    instrument.output.extend([b"#3", b"abcdef"])
+    assert resource.read_bytes(5) == b"#3abc"
+    assert adapter.reads == [(5, 0x03, 0), (3, 0x03, 0)]
+    assert resource.read_bytes(3) == b"def"
+    assert resource.read_bytes(0) == b""
+
+
+def test_read_timeout_aborts_and_recovers() -> None:
+    adapter, instrument, resource = opened()
+    resource.timeout = 50.0
+    with pytest.raises(pyvisa.errors.VisaIOError) as raised:
+        resource.read()
+    assert raised.value.error_code == StatusCode.error_timeout
+    assert adapter.aborts == [FLUSH]
+    assert adapter.register_writes[-1] == (AUXILIARY, TAKE_CONTROL)
+    assert adapter.unread == 0
+    instrument.output.append(b"late")
+    assert resource.read() == "late"
+    with pytest.raises(pyvisa.errors.VisaIOError):
+        resource.read_bytes(1)
+    assert adapter.aborts == [FLUSH, FLUSH]
+
+
+def test_read_timeout_with_no_abort_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter, _, resource = opened()
+    monkeypatch.setattr(adapter, "_bulk_in", NoAppend())
+    with pytest.raises(pyvisa.errors.VisaIOError):
+        resource.read()
+    assert adapter.aborts == [FLUSH, 0]
+
+
+class NoAppend(list[bytes]):
+    """A reply queue that loses a read's replies, register replies kept."""
+
+    def append(self, reply: bytes) -> None:
+        if len(reply) > 1:
+            super().append(reply)
+
+    def popleft(self) -> bytes:
+        return self.pop(0)
+
+
+@pytest.mark.parametrize("timeout", [0.0, -1.0, float("inf"), float("nan")])
+def test_unbounded_timeout_refused(timeout: float) -> None:
+    _, _, resource = opened()
+    resource.timeout = timeout
+    with pytest.raises(ValueError, match="not a finite positive number"):
+        resource.read()
+
+
+def test_clear() -> None:
+    adapter, instrument, resource = opened()
+    instrument.output.append(b"stale")
+    resource.clear()
+    assert adapter.commands == [TO_LISTEN + bytes([SELECTED_DEVICE_CLEAR])]
+    assert instrument.clears == 1
+    assert adapter.sent == []
+
+
+def test_closed_resource() -> None:
+    adapter, _, resource = opened()
+    resource.close()
+    with pytest.raises(AdapterError, match="GPIB address 11: closed"):
+        resource.write("*RST")
+    assert adapter.commands == []
+
+
+def test_adapter_error_code() -> None:
+    adapter, _, resource = opened()
+    adapter.write = lambda endpoint, data, timeout=None: len(data)  # type: ignore[method-assign]
+    adapter._bulk_in.append(bytes([0xFB, 3]))
+    with pytest.raises(AdapterError, match=r"error 3 \(invalid register\)"):
+        resource.write("*RST")
+    adapter._bulk_in.append(bytes([0x00, 0]))
+    with pytest.raises(AdapterError, match="command 0x04 answered 00 00"):
+        resource.write("*RST")
+
+
+def scpi_on_gpib(scpi: FakeResource) -> FakeInstrument:
+    """A fake SCPI instrument as an instrument on the fake GPIB."""
+
+    def answer(message: bytes) -> bytes | None:
+        scpi.write(message.decode())
+        return scpi.output.popleft().encode() + b"\n" if scpi.output else None
+
+    instrument = FakeInstrument(answer)
+    instrument.clear = scpi.clear  # type: ignore[method-assign]
+    return instrument
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_scpi_instrument_end_to_end(model: Model, firmware: Path) -> None:
+    bus = FakeBus(model, ready=False)
+    scpi = FakeResource(idn="HEWLETT-PACKARD,34401A,0,11-5-2")
+    scpi.errors.append('-113,"Undefined header"')
+    bus.instruments[ADDRESS] = scpi_on_gpib(scpi)
+    with (
+        Agilent82357(firmware, bus=bus) as manager,
+        ScpiInstrument(manager, RESOURCE) as instrument,
+    ):
+        assert instrument.inst is not None
+        assert instrument.inst.timeout == ScpiInstrument.TIMEOUT_S * MS_PER_S
+        assert scpi.clears == 2
+        assert scpi.written == ["SYST:ERR?", "SYST:ERR?", "*CLS"]
+        assert instrument.identity() == "HEWLETT-PACKARD,34401A,0,11-5-2"
+        instrument.set("VOLT:RANG 10")
+        assert instrument.query("VOLT:RANG?") == "10"
+        scpi.silent.add("READ?")
+        with pytest.raises(TimeoutError, match="GPIB0::11::INSTR: READ?"):
+            instrument.query("READ?")
+        instrument.settle()
+        assert instrument.identity() == "HEWLETT-PACKARD,34401A,0,11-5-2"
+    assert bus.adapter.unread == 0
+    assert bus.released[-1] is bus.adapter
