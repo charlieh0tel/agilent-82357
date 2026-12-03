@@ -67,6 +67,8 @@ SERIAL_POLL_DISABLE = 0x19
 # The status byte's bit saying the instrument requests service.
 REQUESTING_SERVICE = 0x40
 ADDRESSES = range(31)
+# Bytes of a bulk packet at full speed.
+FULL_SPEED_PACKET = 64
 # The USB address a fake bus gives its first device.
 FIRST_ADDRESS = 5
 
@@ -103,6 +105,10 @@ class FakeInstrument:
 class FakeAdapter:
     """An adapter as a pyusb device: the EZ-USB loader while it has no
     firmware, the firmware's commands once it has.
+
+    A read's reply that fills whole bulk packets (`packet` bytes each) is
+    followed by a zero-length packet, which stays for the next bulk-in
+    transfer unless this one asked for more than the reply.
 
     `instruments` are on its bus by primary address.  A write to an address
     with no instrument never completes.  A read with nothing to read never
@@ -162,6 +168,7 @@ class FakeAdapter:
         self._interrupts: deque[bytes] = deque()
         self._written = 0
         self.late_part = 0
+        self.packet = FULL_SPEED_PACKET
         self.gone_at_release = False
         self.ends_late = False
         # Called with the seconds a transfer that timed out took.
@@ -325,7 +332,7 @@ class FakeAdapter:
             return self._interrupts.popleft()
         assert endpoint == BULK_IN
         if not self._bulk_in and self._pending is not None:
-            assert size_or_buffer == self._pending[0] + 1
+            assert size_or_buffer > self._pending[0]
             if (part := self._late_part()) is not None:
                 self._elapse(timeout)
                 return part
@@ -336,7 +343,10 @@ class FakeAdapter:
         if not self._bulk_in:
             raise timed_out()
         assert len(self._bulk_in[0]) <= size_or_buffer
-        return self._bulk_in.popleft()
+        reply = self._bulk_in.popleft()
+        if reply and len(reply) % self.packet == 0 and len(reply) == size_or_buffer:
+            self._bulk_in.appendleft(b"")
+        return reply
 
     def _elapse(self, timeout_ms: int) -> None:
         if self.elapse:

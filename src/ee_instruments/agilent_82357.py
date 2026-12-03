@@ -60,7 +60,12 @@ an error code, 0 for none.
 - 0x03 reads bus bytes: two address bytes (unused), flags, the count as 32
   bits, the end character.  The reply is the bytes, then one byte of flags
   saying what ended the read (EOI 0x01, end character 0x08, abort 0x10,
-  count 0x20).
+  count 0x20).  The firmware sends the bytes in full packets as they come
+  and always ends the reply with a short packet: a zero-length one when
+  the bytes and the flags byte fill their last packet.  So a reply is
+  asked for with room to spare (_reply_size()), for the transfer to end on
+  that short packet and take it; asked for at exactly the count and one,
+  the zero-length packet would stay, to be the next command's reply.
 - Vendor request 0x04 with wValue 0xA0 aborts a transfer; wIndex 1 makes a
   read hand over what it has.  It answers 0x5F and an error code.
 
@@ -109,20 +114,22 @@ To check on a real adapter, none of it tried:
 - EOI: sent with the last byte of a write (flag 0x01); a read ended by it;
   a read ended by an end character; a read ended by its count (the flags
   byte is trusted only for EOI and the end character);
-- a reply whose bytes and flags byte fill whole USB packets: whether the
-  bulk-in transfer then ends;
+- a reply whose bytes and flags byte fill whole USB packets (a read of 63
+  bytes ended by its count): that a zero-length packet follows, as the
+  firmware's code has it;
 - a serial poll: that a read of one byte after serial poll enable hands
   over the status byte, whether or not the instrument sends EOI with it,
   and that the bus is as before after serial poll disable and untalk;
 - a read that times out: that the abort's reply is one bulk-in transfer
   within ABORT_REPLY_TIMEOUT_MS, and that the next operation works;
 - a bulk-in transfer that ends only as it times out: pyusb hands over what
-  arrived (usb/backend/libusb1.py) and raises nothing, so a reply that
-  comes at or after the timeout is followed by an abort, as a timeout is.
-  If the abort frees a reply, the adapter was still reading and the read
-  timed out; if it frees none, what came is the whole reply.  Whether the
-  adapter ever hands over part of a reply before the read ends, and that
-  an abort with nothing in progress does no harm;
+  arrived (usb/backend/libusb1.py) and raises nothing, and the firmware
+  sends full packets before the read ends, so a reply that comes at or
+  after the timeout is followed by an abort, as a timeout is.  If the
+  abort frees a reply, the adapter was still reading and the read timed
+  out; if it frees none, what came is the whole reply, its short packet
+  having come as the timeout passed.  That an abort with nothing in
+  progress does no harm;
 - a write's completion packet: that none is left over from an aborted
   write, and that unread packets (a read's completion, a service request)
   do no harm;
@@ -180,6 +187,9 @@ MAX_ADDRESS = 30
 DEFAULT_TIMEOUT_MS = 2000.0
 # The most bytes asked of the adapter in one read of a message.
 READ_CHUNK = 16384
+# A bulk-in transfer for a read's reply is a whole number of these: a
+# multiple of both bulk packet sizes, 64 and the high-speed 82357B's 512.
+REPLY_BLOCK = 512
 # Timeouts of the reference, ms: a register command and its reply, a
 # register read's reply, a control request, the reply an abort releases.
 REGISTER_TIMEOUT_MS = 1000
@@ -706,6 +716,13 @@ def _whole_ms(timeout_ms: float) -> int:
     return math.ceil(timeout_ms)
 
 
+def _reply_size(count: int) -> int:
+    """The bytes to ask of bulk in for the reply to a read of `count`: more
+    than the count and the flags byte, so that the transfer ends on the
+    reply's short packet, and whole packets."""
+    return ((count + 1) // REPLY_BLOCK + 1) * REPLY_BLOCK
+
+
 def _error_name(code: int) -> str:
     return f"error {code} ({_ERRORS.get(code, 'unknown')})"
 
@@ -883,7 +900,7 @@ class _Link:
         self.device.write(self.model.bulk_out, request, timeout_ms)
         deadline = time.monotonic() + timeout_ms / MS_PER_S
         try:
-            reply = bytes(self.device.read(BULK_IN, count + 1, timeout_ms))
+            reply = bytes(self.device.read(BULK_IN, _reply_size(count), timeout_ms))
         except usb.core.USBTimeoutError as error:
             with self._recovering():
                 self._abandon_read(count)
@@ -907,7 +924,9 @@ class _Link:
         progress."""
         self.abort(flush=True)
         try:
-            dropped = self.device.read(BULK_IN, count + 1, ABORT_REPLY_TIMEOUT_MS)
+            dropped = self.device.read(
+                BULK_IN, _reply_size(count), ABORT_REPLY_TIMEOUT_MS
+            )
         except usb.core.USBTimeoutError:
             logger.warning("no reply to the abort of a read; aborting again")
             self.abort(flush=False)

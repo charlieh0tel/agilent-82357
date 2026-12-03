@@ -10,6 +10,7 @@ from fake_agilent_82357 import (
     ABORT,
     AUXILIARY,
     FIRST_ADDRESS,
+    FULL_SPEED_PACKET,
     HARDWARE,
     HARDWARE_AT_RESET,
     LISTEN,
@@ -411,6 +412,26 @@ def test_read_bytes() -> None:
     assert adapter.reads == [(5, 0x03, 0), (3, 0x03, 0)]
     assert resource.read_bytes(3) == b"def"
     assert resource.read_bytes(0) == b""
+
+
+@pytest.mark.parametrize("count", [FULL_SPEED_PACKET - 1, 2 * FULL_SPEED_PACKET - 1])
+def test_a_reply_that_fills_its_packets_leaves_nothing_behind(count: int) -> None:
+    adapter, instrument, resource = opened()
+    message = bytes(range(count + 1))
+    instrument.output.append(message)
+    assert resource.read_bytes(count) == message[:count]
+    assert adapter.unread == 0
+    # The register commands of the next read's addressing get their own
+    # replies, not a zero-length packet left behind.
+    assert resource.read_bytes(1) == message[count:]
+
+
+@pytest.mark.parametrize("count", [0, 1, 510, 511, 512, 16384])
+def test_a_reply_is_asked_for_in_whole_packets_with_room(count: int) -> None:
+    size = agilent_82357._reply_size(count)
+    assert size > count + 1
+    assert size % 512 == 0
+    assert size - (count + 1) <= 512
 
 
 def test_read_timeout_aborts_and_recovers() -> None:
