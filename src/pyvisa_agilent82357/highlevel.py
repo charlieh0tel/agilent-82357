@@ -1,0 +1,892 @@
+"""A pyvisa backend for the Agilent 82357A and 82357B USB/GPIB adapters.
+
+`pyvisa.ResourceManager("@agilent82357")` opens `GPIB<board>::<address>::INSTR`
+as pyvisa's GPIBInstrument and `GPIB<board>::INTFC` as its GPIBInterface, over
+adapter.Link.  Run only against the fake adapter (tests/fake_agilent_82357.py);
+adapter's docstring says what of the link was tried on adapters.
+
+Boards.  The board number names an adapter.
+
+- Unless told otherwise, the adapters are numbered from 0 in the order of
+  their USB serial-number strings; those with the same string, or with
+  none read, follow in the order of their USB bus and ports.  The numbers
+  do not change with the port an adapter is in or the order they were
+  plugged in.  They do change when an adapter with an earlier serial
+  number is added or removed.  Two adapters whose EEPROMs hold no serial
+  number both say "US12345678" and are numbered by port.
+- The part of the ResourceManager argument before `@` gives each board its
+  serial number: `"GPIB0=MY64433027,GPIB1=US12345678@agilent82357"`.  With
+  nothing before `@`, the environment variable AGILENT_82357_BOARDS is
+  read in the same form.  Only the boards named are then there; a serial
+  number that two adapters say is refused.  A malformed assignment raises
+  ValueError (OSError, pyvisa's, when it is the variable's).
+- An adapter without firmware has no serial number: which board it is
+  cannot be known before the upload, nor which of two of a model it is.
+  So whenever the adapters are looked for (a board's first open, and
+  list_resources()), firmware is first uploaded to every adapter that has
+  none, whichever board was asked for, and the numbers are given after.
+  The file is adapter.firmware_path()'s: AGILENT_82357_FIRMWARE, else the
+  package's own.
+- A board that is open keeps its adapter until its last session closes.
+
+Sessions.  The first session on a board claims the adapter, sets it up as
+system controller at primary address 21, pulses IFC and asserts REN; later
+sessions on the board share the link.  Closing the board's last session
+puts the 9914 in reset (REN falls) and gives up the USB device, and
+closing the resource manager closes every session.  One thread at a time.
+
+What each call sends, `own` being the adapter's address:
+
+- write: UNL, own talk address, the listen address; the bytes, EOI on the
+  last unless `send_end` is false.  Nothing for no bytes.
+- read: UNL, own listen address, the talk address; bytes until EOI
+  (success), the termination character if `read_termination` is set
+  (success_termination_character_read), or the count
+  (success_max_count_read).  A read that follows one ended by its count,
+  on the same session with nothing between, does not address again.
+- clear: the listen addressing, then SDC.  assert_trigger: then GET.
+- read_stb: a serial poll (adapter.Link.serial_poll()).
+- control_ren on an INSTR: REN asserted for the asrt modes and released
+  for the deassert modes; LLO for the llo modes; the listen addressing for
+  the address modes; the listen addressing and GTL for address_gtl and
+  deassert_gtl (before REN is released).  On an INTFC only asrt, deassert
+  and asrt_llo, as VISA has it.
+- INTFC send_ifc: IFC pulsed.  send_command: the bytes with ATN.
+  group_execute_trigger: pyvisa's own bytes through send_command.  write
+  and read: as an INSTR's, with no addressing.
+- INTFC primary_address: the adapter's own address, which may be set.
+
+Timeouts.  `timeout` bounds each USB transfer of an operation, not the
+operation.  A read or write that times out is aborted and raises
+VisaIOError VI_ERROR_TMO.  An infinite timeout (None, inf) is a wait of
+INFINITE_TIMEOUT_MS, 24.8 days, during which Python takes no Ctrl-C: the
+wait is one libusb call.  A timeout of 0 (immediate) is 1 ms.
+
+Attributes.  Kept per session: VI_ATTR_TMO_VALUE, VI_ATTR_TERMCHAR,
+VI_ATTR_TERMCHAR_EN, VI_ATTR_SEND_END_EN.  Read: VI_ATTR_RSRC_NAME,
+VI_ATTR_RSRC_CLASS, VI_ATTR_RM_SESSION, VI_ATTR_INTF_TYPE,
+VI_ATTR_INTF_NUM, VI_ATTR_INTF_INST_NAME, VI_ATTR_GPIB_PRIMARY_ADDR,
+VI_ATTR_GPIB_SECONDARY_ADDR (none), VI_ATTR_GPIB_REN_STATE (as last
+driven), VI_ATTR_IO_PROT (normal), VI_ATTR_TRIG_ID (software),
+VI_ATTR_RSRC_LOCK_STATE (none), VI_ATTR_SUPPRESS_END_EN (false), and on an
+INTFC VI_ATTR_GPIB_CIC_STATE and VI_ATTR_GPIB_SYS_CNTRL_STATE (true).
+Setting one of these to the value it has succeeds; to another it is
+VI_ERROR_NSUP_ATTR_STATE.  Any other attribute is VI_ERROR_NSUP_ATTR.
+
+Errors.  A status VISA has is raised as pyvisa's VisaIOError, with what
+was wrong after pyvisa's text: VI_ERROR_TMO, VI_ERROR_INV_RSRC_NAME,
+VI_ERROR_RSRC_NFOUND (no adapter is that board; not a GPIB resource),
+VI_ERROR_NSUP_OPER, VI_ERROR_INV_OBJECT (a closed session).  What VISA has
+no status for is raised as it is: adapter.AdapterError (the adapter
+answered what the protocol does not allow), adapter.FirmwareNotFound,
+usb.core.USBError (no permission, an adapter unplugged).
+
+list_resources() lists each board's `GPIB<n>::INTFC` and no instrument:
+finding listeners would drive every bus, and needs the NDAC line, which
+Link does not read.  So the default query, `?*::INSTR`, matches nothing;
+`list_resources("?*")` lists the boards.
+
+Not here: secondary addresses (refused at open), locks, events and
+service requests (wait_for_srq), control_atn, pass_control, the line
+states other than REN, VI_ATTR_GPIB_READDR_EN and VI_ATTR_GPIB_UNADDR_EN
+(every write and read addresses, and nothing unaddresses after).
+"""
+
+import logging
+import os
+import re
+from collections.abc import Callable, Iterable
+from contextlib import ExitStack
+from dataclasses import dataclass, field
+from itertools import count
+from typing import Any, NoReturn, TypeVar
+
+from pyvisa import attributes, constants, rname
+from pyvisa.constants import (
+    AccessModes,
+    InterfaceType,
+    IOProtocol,
+    LineState,
+    RENLineOperation,
+    ResourceAttribute,
+    StatusCode,
+    TriggerProtocol,
+)
+from pyvisa.errors import VisaIOError
+from pyvisa.highlevel import VisaLibraryBase
+from pyvisa.typing import VISAEventContext, VISARMSession, VISASession
+from pyvisa.util import DebugInfo, LibraryPath
+
+from pyvisa_agilent82357.adapter import (
+    DEFAULT_ADDRESS,
+    ENDED_BY_CHARACTER,
+    ENDED_BY_EOI,
+    FIRMWARE_VARIABLE,
+    GO_TO_LOCAL,
+    GROUP_EXECUTE_TRIGGER,
+    LOCAL_LOCKOUT,
+    MAX_ADDRESS,
+    READ_CHUNK,
+    SELECTED_DEVICE_CLEAR,
+    AdapterError,
+    FoundAdapter,
+    LibusbBus,
+    Link,
+    describe_ending,
+    ready_adapters,
+    timeouts_as_visa,
+)
+
+logger = logging.getLogger(__name__)
+
+# Names each board's serial number when the ResourceManager argument has
+# nothing before `@`.
+BOARDS_VARIABLE = "AGILENT_82357_BOARDS"
+# The library path that stands for the default numbering.
+BY_SERIAL = "by-serial"
+# One assignment of a board: its number and the adapter's serial number.
+_ASSIGNMENT = re.compile(r"GPIB(\d+)=([^\s,=]+)", re.IGNORECASE)
+# What a USB transfer waits for an infinite VISA timeout, ms: the most a
+# signed 32-bit count holds.
+INFINITE_TIMEOUT_MS = 2**31 - 1
+# And for an immediate one: 0 would be no timeout to libusb.
+IMMEDIATE_TIMEOUT_MS = 1
+# The largest termination character.
+_MAX_CHARACTER = 0xFF
+
+_T = TypeVar("_T")
+
+# The REN modes that assert REN, release it, send local lockout, address
+# the instrument to listen, and send it go to local.
+_REN_ASSERTED = {
+    RENLineOperation.asrt,
+    RENLineOperation.asrt_address,
+    RENLineOperation.asrt_llo,
+    RENLineOperation.asrt_address_llo,
+}
+_REN_RELEASED = {RENLineOperation.deassert, RENLineOperation.deassert_gtl}
+_REN_LOCKOUT = {RENLineOperation.asrt_llo, RENLineOperation.asrt_address_llo}
+_REN_ADDRESSED = {RENLineOperation.asrt_address, RENLineOperation.asrt_address_llo}
+_REN_TO_LOCAL = {RENLineOperation.deassert_gtl, RENLineOperation.address_gtl}
+# The modes an INTFC takes.
+_REN_OF_INTERFACE = {
+    RENLineOperation.asrt,
+    RENLineOperation.deassert,
+    RENLineOperation.asrt_llo,
+}
+
+
+def parse_boards(text: str) -> dict[int, str]:
+    """`GPIB0=MY64433027,GPIB1=US12345678` as board number -> serial
+    number; nothing for BY_SERIAL, the default numbering.  Raises
+    ValueError for anything else, and for a board or a serial number given
+    twice."""
+    if text == BY_SERIAL:
+        return {}
+    boards: dict[int, str] = {}
+    for part in text.split(","):
+        match = _ASSIGNMENT.fullmatch(part.strip())
+        if not match:
+            raise ValueError(
+                f"{text!r}: {part!r} is not a board assignment of the form"
+                f" GPIB<n>=<serial number>; several are separated by commas,"
+                f" and {BY_SERIAL!r} or nothing numbers the adapters by"
+                " serial number"
+            )
+        board, serial = int(match[1]), match[2]
+        if board in boards:
+            raise ValueError(f"{text!r}: GPIB{board} is assigned twice")
+        if serial in boards.values():
+            raise ValueError(f"{text!r}: serial number {serial} is assigned twice")
+        boards[board] = serial
+    return boards
+
+
+def board_order(adapters: Iterable[FoundAdapter]) -> list[FoundAdapter]:
+    """The adapters in the order of the default numbering: by serial
+    number, those with the same or none by USB bus and ports."""
+    return sorted(adapters, key=lambda a: (a.serial is None, a.serial or "", a.path))
+
+
+class _Refused(Exception):
+    """An operation VISA has an error status for."""
+
+    def __init__(self, status: StatusCode, detail: str) -> None:
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
+@dataclass
+class _Board:
+    """An adapter in use, and what the sessions on it share."""
+
+    number: int
+    found: FoundAdapter
+    link: Link
+    # Handles of the sessions open on it.
+    sessions: set[int] = field(default_factory=set)
+    # REN, as last driven; Link.start() asserts it.
+    remote: bool = True
+    # The session whose last read ended by its count, with nothing on the
+    # bus since: its next read goes on without addressing.
+    reading: int | None = None
+
+
+class _Session:
+    """What a GPIB INSTR session and an INTFC session share.  Each method
+    is the library call of its name; one that a kind of session does not
+    have raises _Refused."""
+
+    # pyvisa's key for the kind of session.
+    kind: tuple[InterfaceType, str]
+
+    def __init__(
+        self,
+        board: _Board,
+        handle: int,
+        parsed: rname.ResourceName,
+        manager: VISARMSession,
+    ) -> None:
+        self.board = board
+        self.handle = handle
+        self.name = str(parsed)
+        # Attribute -> its value, for those kept here.
+        self._kept: dict[ResourceAttribute, Any] = {
+            attribute: attributes.AttributesByID[attribute].default
+            for attribute in (
+                ResourceAttribute.timeout_value,
+                ResourceAttribute.termchar,
+                ResourceAttribute.termchar_enabled,
+                ResourceAttribute.send_end_enabled,
+            )
+        }
+        # Attribute -> the one value it has.
+        self._fixed: dict[ResourceAttribute, Any] = {
+            ResourceAttribute.resource_manager_session: manager,
+            ResourceAttribute.resource_name: self.name,
+            ResourceAttribute.resource_class: parsed.resource_class,
+            ResourceAttribute.interface_type: InterfaceType.gpib,
+            ResourceAttribute.interface_number: board.number,
+            ResourceAttribute.interface_instrument_name: (
+                f"GPIB{board.number} ({board.found})"
+            ),
+            ResourceAttribute.gpib_secondary_address: constants.VI_NO_SEC_ADDR,
+            ResourceAttribute.io_prot: IOProtocol.normal,
+            ResourceAttribute.trigger_id: constants.VI_TRIG_SW,
+            ResourceAttribute.resource_lock_state: AccessModes.no_lock,
+        }
+
+    @property
+    def timeout_ms(self) -> int:
+        """The VISA timeout as a USB transfer's."""
+        timeout: int = self._kept[ResourceAttribute.timeout_value]
+        if timeout == constants.VI_TMO_IMMEDIATE:
+            return IMMEDIATE_TIMEOUT_MS
+        return min(timeout, INFINITE_TIMEOUT_MS)
+
+    def _link(self) -> Link:
+        """The link, for an operation that is not a read going on."""
+        self.board.reading = None
+        return self.board.link
+
+    def _refuse(self, what: str) -> NoReturn:
+        raise _Refused(
+            StatusCode.error_nonsupported_operation,
+            f"{self.name}: {what} is not supported",
+        )
+
+    def _checked(self, attribute: ResourceAttribute) -> Any:
+        """pyvisa's description of the attribute, if this kind of session
+        has it."""
+        described = attributes.AttributesByID.get(attribute)
+        if described is None or not described.in_resource(self.kind):
+            raise _Refused(
+                StatusCode.error_nonsupported_attribute,
+                f"{self.name}: no attribute {attribute!r}",
+            )
+        return described
+
+    def get_attribute(self, attribute: ResourceAttribute) -> Any:
+        described = self._checked(attribute)
+        if attribute in self._kept:
+            return self._kept[attribute]
+        if attribute in self._fixed:
+            return self._fixed[attribute]
+        if attribute == ResourceAttribute.gpib_primary_address:
+            return self._primary_address()
+        if attribute == ResourceAttribute.gpib_ren_state:
+            return LineState.asserted if self.board.remote else LineState.unasserted
+        raise _Refused(
+            StatusCode.error_nonsupported_attribute,
+            f"{self.name}: {described.visa_name} is not supported",
+        )
+
+    def set_attribute(self, attribute: ResourceAttribute, state: Any) -> None:
+        described = self._checked(attribute)
+        if not described.write:
+            raise _Refused(
+                StatusCode.error_attribute_read_only,
+                f"{self.name}: {described.visa_name} is read only",
+            )
+        refused = _Refused(
+            StatusCode.error_nonsupported_attribute_state,
+            f"{self.name}: {described.visa_name} cannot be {state!r}",
+        )
+        if attribute == ResourceAttribute.timeout_value:
+            if not isinstance(state, int) or not (
+                constants.VI_TMO_IMMEDIATE <= state <= constants.VI_TMO_INFINITE
+            ):
+                raise refused
+            self._kept[attribute] = state
+        elif attribute == ResourceAttribute.termchar:
+            if not isinstance(state, int) or not 0 <= state <= _MAX_CHARACTER:
+                raise refused
+            self._kept[attribute] = state
+        elif attribute in self._kept:
+            self._kept[attribute] = bool(state)
+        elif attribute in self._fixed:
+            if state != self._fixed[attribute]:
+                raise refused
+        elif attribute == ResourceAttribute.gpib_primary_address:
+            if not isinstance(state, int) or not 0 <= state <= MAX_ADDRESS:
+                raise refused
+            self._set_primary_address(state, refused)
+        else:
+            raise _Refused(
+                StatusCode.error_nonsupported_attribute,
+                f"{self.name}: {described.visa_name} is not supported",
+            )
+
+    def _primary_address(self) -> int:
+        raise NotImplementedError
+
+    def _set_primary_address(self, address: int, refused: _Refused) -> None:
+        raise NotImplementedError
+
+    def _address_to_talk(self, link: Link) -> None:
+        """Before a read."""
+        raise NotImplementedError
+
+    def _address_to_listen(self, link: Link, *more: int) -> None:
+        """Before a write; then the bus commands `more`."""
+        raise NotImplementedError
+
+    def read(self, size: int) -> tuple[bytes, StatusCode]:
+        if size <= 0:
+            self._refuse(f"a read of {size} bytes")
+        board, link = self.board, self.board.link
+        if board.reading != self.handle:
+            self._address_to_talk(link)
+        board.reading = None
+        end_character = (
+            self._kept[ResourceAttribute.termchar]
+            if self._kept[ResourceAttribute.termchar_enabled]
+            else None
+        )
+        taken = bytearray()
+        while True:
+            data, ended = link.receive(
+                min(size - len(taken), READ_CHUNK), end_character, self.timeout_ms
+            )
+            taken += data
+            if ended & ENDED_BY_EOI:
+                return bytes(taken), StatusCode.success
+            if ended & ENDED_BY_CHARACTER:
+                return bytes(taken), StatusCode.success_termination_character_read
+            if len(taken) >= size:
+                board.reading = self.handle
+                return bytes(taken), StatusCode.success_max_count_read
+            if not data:
+                raise AdapterError(
+                    f"{self.name}: a read of no bytes ended with"
+                    f" {describe_ending(ended)}"
+                )
+
+    def write(self, data: bytes) -> int:
+        link = self._link()
+        if not data:
+            return 0
+        self._address_to_listen(link)
+        link.send(
+            data, self.timeout_ms, eoi=self._kept[ResourceAttribute.send_end_enabled]
+        )
+        return len(data)
+
+    def clear(self) -> None:
+        self._refuse("a device clear")
+
+    def read_stb(self) -> int:
+        self._refuse("a serial poll")
+
+    def assert_trigger(self, protocol: TriggerProtocol) -> None:
+        self._refuse("a trigger")
+
+    def gpib_command(self, data: bytes) -> int:
+        self._refuse("bus commands")
+
+    def gpib_send_ifc(self) -> None:
+        self._refuse("an interface clear")
+
+    def gpib_control_ren(self, mode: RENLineOperation) -> None:
+        try:
+            mode = RENLineOperation(mode)
+        except ValueError:
+            raise _Refused(
+                StatusCode.error_invalid_mode, f"{self.name}: no REN mode {mode!r}"
+            ) from None
+        if mode not in self._ren_modes():
+            self._refuse(f"REN mode {mode.name}")
+        link = self._link()
+        if mode in _REN_ASSERTED:
+            link.remote_enable(True)
+            self.board.remote = True
+        if mode in _REN_LOCKOUT:
+            link.command(bytes([LOCAL_LOCKOUT]), self.timeout_ms)
+        if mode in _REN_ADDRESSED:
+            self._address_to_listen(link)
+        if mode in _REN_TO_LOCAL:
+            self._address_to_listen(link, GO_TO_LOCAL)
+        if mode in _REN_RELEASED:
+            link.remote_enable(False)
+            self.board.remote = False
+
+    def _ren_modes(self) -> Iterable[RENLineOperation]:
+        raise NotImplementedError
+
+
+class _InstrumentSession(_Session):
+    """`GPIB<board>::<address>::INSTR`."""
+
+    kind = (InterfaceType.gpib, "INSTR")
+
+    def __init__(
+        self,
+        board: _Board,
+        handle: int,
+        parsed: rname.GPIBInstr,
+        manager: VISARMSession,
+        address: int,
+    ) -> None:
+        super().__init__(board, handle, parsed, manager)
+        self.address = address
+        self._fixed[ResourceAttribute.gpib_primary_address] = address
+        self._fixed[ResourceAttribute.suppress_end_enabled] = constants.VI_FALSE
+
+    def _address_to_talk(self, link: Link) -> None:
+        link.talk(self.address, self.timeout_ms)
+
+    def _address_to_listen(self, link: Link, *more: int) -> None:
+        link.listen(self.address, self.timeout_ms, *more)
+
+    def clear(self) -> None:
+        self._address_to_listen(self._link(), SELECTED_DEVICE_CLEAR)
+
+    def read_stb(self) -> int:
+        return self._link().serial_poll(self.address, self.timeout_ms)
+
+    def assert_trigger(self, protocol: TriggerProtocol) -> None:
+        if protocol != TriggerProtocol.default:
+            self._refuse(f"trigger protocol {protocol!r}")
+        self._address_to_listen(self._link(), GROUP_EXECUTE_TRIGGER)
+
+    def _ren_modes(self) -> Iterable[RENLineOperation]:
+        return RENLineOperation
+
+
+class _InterfaceSession(_Session):
+    """`GPIB<board>::INTFC`."""
+
+    kind = (InterfaceType.gpib, "INTFC")
+
+    def __init__(
+        self,
+        board: _Board,
+        handle: int,
+        parsed: rname.GPIBIntfc,
+        manager: VISARMSession,
+    ) -> None:
+        super().__init__(board, handle, parsed, manager)
+        self._fixed[ResourceAttribute.gpib_cic_state] = constants.VI_TRUE
+        self._fixed[ResourceAttribute.gpib_system_controller] = constants.VI_TRUE
+
+    def _primary_address(self) -> int:
+        return self.board.link.address
+
+    def _set_primary_address(self, address: int, refused: _Refused) -> None:
+        self._link().set_address(address)
+
+    def _address_to_talk(self, link: Link) -> None:
+        """An interface's read is of whoever was addressed to talk."""
+
+    def _address_to_listen(self, link: Link, *more: int) -> None:
+        """An interface's write is to whoever was addressed to listen."""
+
+    def gpib_command(self, data: bytes) -> int:
+        if data:
+            self._link().command(data, self.timeout_ms)
+        return len(data)
+
+    def gpib_send_ifc(self) -> None:
+        self._link().interface_clear()
+
+    def _ren_modes(self) -> Iterable[RENLineOperation]:
+        return _REN_OF_INTERFACE
+
+
+class Agilent82357Library(VisaLibraryBase):
+    """pyvisa's library for the adapters; the module docstring describes
+    it.  The library path is the boards' assignment (parse_boards())."""
+
+    @staticmethod
+    def get_library_paths() -> Iterable[LibraryPath]:
+        """What stands for the library path when none is given: the
+        boards' assignment in BOARDS_VARIABLE, else the default
+        numbering."""
+        if assignment := os.environ.get(BOARDS_VARIABLE):
+            return (LibraryPath(assignment, "environment variable"),)
+        return (LibraryPath(BY_SERIAL, "default"),)
+
+    @staticmethod
+    def get_debug_info() -> DebugInfo:
+        return {
+            "Adapters": "Agilent 82357A and 82357B, on pyusb",
+            BOARDS_VARIABLE: os.environ.get(BOARDS_VARIABLE, "not set"),
+            FIRMWARE_VARIABLE: os.environ.get(FIRMWARE_VARIABLE, "not set"),
+        }
+
+    def _init(self) -> None:
+        # Board number -> serial number, if assigned; else none.
+        self._serials = parse_boards(self.library_path)
+        self._bus = LibusbBus()
+        # Board number -> the board, for those with a session open.
+        self._boards: dict[int, _Board] = {}
+        # Handle -> session, and the handles of resource managers.
+        self._sessions: dict[int, _Session] = {}
+        self._managers: set[int] = set()
+        self._handles = count(1)
+
+    def _fail(
+        self,
+        session: VISARMSession | VISASession | VISAEventContext | None,
+        status: StatusCode,
+        detail: str,
+    ) -> NoReturn:
+        """Record the error status and raise pyvisa's error for it, with
+        `detail` after its text."""
+        try:
+            self.handle_return_value(session, status)
+        except VisaIOError as error:
+            if detail:
+                error.args = (f"{error.args[0]}  {detail}",)
+            raise
+        raise AssertionError(f"{status!r} is not an error status")
+
+    def _on(self, session: int, act: Callable[[_Session], _T]) -> _T:
+        """What `act` returns of the session's object.  A refusal, and a
+        transfer that timed out, is recorded and raised as pyvisa's
+        error."""
+        handle = VISASession(session)
+        if session not in self._sessions:
+            self._fail(handle, StatusCode.error_invalid_object, "no such session")
+        try:
+            with timeouts_as_visa():
+                return act(self._sessions[session])
+        except _Refused as refused:
+            self._fail(handle, refused.status, refused.detail)
+        except VisaIOError as error:
+            self._fail(handle, StatusCode(error.error_code), "")
+
+    def _adapters(self) -> dict[int, FoundAdapter]:
+        """Board number -> its adapter, of those on the bus now, each
+        with firmware (uploaded here to any that had none)."""
+        found = board_order(ready_adapters(bus=self._bus))
+        if not self._serials:
+            return dict(enumerate(found))
+        boards = {}
+        for board, serial in self._serials.items():
+            said = [adapter for adapter in found if adapter.serial == serial]
+            if len(said) > 1:
+                raise AdapterError(
+                    f"GPIB{board}: {len(said)} adapters say serial number"
+                    f" {serial}: {'; '.join(map(str, said))}.  Only the"
+                    " default numbering tells them apart"
+                )
+            if said:
+                boards[board] = said[0]
+        return boards
+
+    def _board(self, number: int, resource_name: str) -> _Board:
+        """The board, brought up if no session is open on it."""
+        if number in self._boards:
+            return self._boards[number]
+        adapters = self._adapters()
+        if number not in adapters:
+            there = "; ".join(
+                f"GPIB{board}: {adapter}" for board, adapter in adapters.items()
+            )
+            wanted = (
+                f" (serial number {self._serials[number]})"
+                if number in self._serials
+                else ""
+            )
+            self._fail(
+                None,
+                StatusCode.error_resource_not_found,
+                f"{resource_name}: no adapter is GPIB{number}{wanted}."
+                f"  Found: {there or 'none'}",
+            )
+        found = adapters[number]
+        for board in self._boards.values():
+            used = board.found.device
+            if (used.bus, used.address) == (found.device.bus, found.device.address):
+                raise AdapterError(
+                    f"{resource_name}: {found} is open as GPIB{board.number}:"
+                    " the adapters on the bus changed, and so the numbers"
+                )
+        with ExitStack() as stack:
+            # Given up again if the bring-up fails.
+            stack.callback(self._bus.release, found.device)
+            self._bus.claim(found.device)
+            link = Link(found.device, found.model)
+            with timeouts_as_visa():
+                link.start(DEFAULT_ADDRESS)
+            stack.pop_all()
+        logger.info(
+            "GPIB%d: %s: system controller at address %d",
+            number,
+            found,
+            DEFAULT_ADDRESS,
+        )
+        board = self._boards[number] = _Board(number, found, link)
+        return board
+
+    def open_default_resource_manager(self) -> tuple[VISARMSession, StatusCode]:
+        handle = VISARMSession(next(self._handles))
+        self._managers.add(handle)
+        return handle, self.handle_return_value(handle, StatusCode.success)
+
+    def open(
+        self,
+        session: VISARMSession,
+        resource_name: str,
+        access_mode: AccessModes = AccessModes.no_lock,
+        open_timeout: int | None = constants.VI_TMO_IMMEDIATE,
+    ) -> tuple[VISASession, StatusCode]:
+        """A session on the resource; the board's first brings the adapter
+        up.  `open_timeout` is not used."""
+        if session not in self._managers:
+            self._fail(session, StatusCode.error_invalid_object, "no such manager")
+        try:
+            parsed = rname.parse_resource_name(resource_name)
+        except rname.InvalidResourceName as error:
+            self._fail(session, StatusCode.error_invalid_resource_name, str(error))
+        if not isinstance(parsed, rname.GPIBInstr | rname.GPIBIntfc):
+            self._fail(
+                session,
+                StatusCode.error_resource_not_found,
+                f"{resource_name}: not GPIB<board>::<address>::INSTR"
+                " or GPIB<board>::INTFC",
+            )
+        if access_mode != AccessModes.no_lock:
+            self._fail(
+                session,
+                StatusCode.error_nonsupported_operation,
+                f"{resource_name}: locks are not supported",
+            )
+        try:
+            number = int(parsed.board)
+            address = (
+                int(parsed.primary_address)
+                if isinstance(parsed, rname.GPIBInstr)
+                else None
+            )
+        except ValueError:
+            self._fail(
+                session,
+                StatusCode.error_invalid_resource_name,
+                f"{resource_name}: the board and the address are numbers",
+            )
+        if address is not None and not 0 <= address <= MAX_ADDRESS:
+            self._fail(
+                session,
+                StatusCode.error_invalid_resource_name,
+                f"{resource_name}: primary address {address} is not in 0 to"
+                f" {MAX_ADDRESS}",
+            )
+        if isinstance(parsed, rname.GPIBInstr) and parsed.secondary_address is not None:
+            self._fail(
+                session,
+                StatusCode.error_nonsupported_operation,
+                f"{resource_name}: secondary addresses are not supported",
+            )
+        board = self._board(number, resource_name)
+        handle = next(self._handles)
+        opened: _Session
+        if isinstance(parsed, rname.GPIBInstr):
+            assert address is not None
+            if address == board.link.address:
+                self._release_unused(board)
+                self._fail(
+                    session,
+                    StatusCode.error_resource_not_found,
+                    f"{resource_name}: {address} is the adapter's own address",
+                )
+            opened = _InstrumentSession(board, handle, parsed, session, address)
+        else:
+            opened = _InterfaceSession(board, handle, parsed, session)
+        board.sessions.add(handle)
+        self._sessions[handle] = opened
+        return VISASession(handle), self.handle_return_value(
+            VISASession(handle), StatusCode.success
+        )
+
+    def _release_unused(self, board: _Board) -> None:
+        """Idle the board's adapter and give it up, if no session is open
+        on it."""
+        if board.sessions:
+            return
+        del self._boards[board.number]
+        try:
+            with timeouts_as_visa():
+                board.link.idle()
+        finally:
+            self._bus.release(board.found.device)
+
+    def _close_session(self, handle: int) -> None:
+        board = self._sessions.pop(handle).board
+        board.sessions.discard(handle)
+        if board.reading == handle:
+            board.reading = None
+        self._release_unused(board)
+
+    def close(
+        self, session: VISASession | VISAEventContext | VISARMSession
+    ) -> StatusCode:
+        """Close a session, and with a board's last its adapter; closing
+        a resource manager closes every session."""
+        if session in self._managers:
+            self._managers.discard(session)
+            with ExitStack() as stack:
+                # Each is closed whatever the others raise.
+                for handle in list(self._sessions):
+                    stack.callback(self._close_session, handle)
+        elif session in self._sessions:
+            self._close_session(session)
+        else:
+            self._fail(session, StatusCode.error_invalid_object, "no such session")
+        return self.handle_return_value(session, StatusCode.success)
+
+    def list_resources(
+        self, session: VISARMSession, query: str = "?*::INSTR"
+    ) -> tuple[str, ...]:
+        """`GPIB<n>::INTFC` of each board that matches `query`, a VISA
+        resource expression.  No instrument is listed.  Firmware is
+        uploaded to any adapter that has none."""
+        return rname.filter(
+            (f"GPIB{board}::INTFC" for board in sorted(self._adapters())), query
+        )
+
+    def read(self, session: VISASession, count: int) -> tuple[bytes, StatusCode]:
+        data, status = self._on(session, lambda opened: opened.read(count))
+        return data, self.handle_return_value(session, status)
+
+    def write(self, session: VISASession, data: bytes) -> tuple[int, StatusCode]:
+        written = self._on(session, lambda opened: opened.write(data))
+        return written, self.handle_return_value(session, StatusCode.success)
+
+    def clear(self, session: VISASession) -> StatusCode:
+        self._on(session, lambda opened: opened.clear())
+        return self.handle_return_value(session, StatusCode.success)
+
+    def read_stb(self, session: VISASession) -> tuple[int, StatusCode]:
+        status_byte = self._on(session, lambda opened: opened.read_stb())
+        return status_byte, self.handle_return_value(session, StatusCode.success)
+
+    def assert_trigger(
+        self, session: VISASession, protocol: TriggerProtocol
+    ) -> StatusCode:
+        self._on(session, lambda opened: opened.assert_trigger(protocol))
+        return self.handle_return_value(session, StatusCode.success)
+
+    def gpib_command(
+        self, session: VISASession, command_byte: bytes
+    ) -> tuple[int, StatusCode]:
+        written = self._on(session, lambda opened: opened.gpib_command(command_byte))
+        return written, self.handle_return_value(session, StatusCode.success)
+
+    def gpib_send_ifc(self, session: VISASession) -> StatusCode:
+        self._on(session, lambda opened: opened.gpib_send_ifc())
+        return self.handle_return_value(session, StatusCode.success)
+
+    def gpib_control_ren(
+        self, session: VISASession, mode: RENLineOperation
+    ) -> StatusCode:
+        self._on(session, lambda opened: opened.gpib_control_ren(mode))
+        return self.handle_return_value(session, StatusCode.success)
+
+    def get_attribute(
+        self,
+        session: VISASession | VISAEventContext | VISARMSession,
+        attribute: constants.ResourceAttribute | constants.EventAttribute,
+    ) -> tuple[Any, StatusCode]:
+        state = self._on(
+            session,
+            lambda opened: opened.get_attribute(attribute),  # type: ignore[arg-type]
+        )
+        return state, self.handle_return_value(session, StatusCode.success)
+
+    def set_attribute(
+        self,
+        session: VISASession,
+        attribute: constants.ResourceAttribute,
+        attribute_state: Any,
+    ) -> StatusCode:
+        self._on(
+            session, lambda opened: opened.set_attribute(attribute, attribute_state)
+        )
+        return self.handle_return_value(session, StatusCode.success)
+
+    def _unsupported(self, session: VISASession, what: str) -> NoReturn:
+        self._fail(
+            session, StatusCode.error_nonsupported_operation, f"{what} not supported"
+        )
+
+    def lock(
+        self,
+        session: VISASession,
+        lock_type: constants.Lock,
+        timeout: int,
+        requested_key: str | None = None,
+    ) -> tuple[str, StatusCode]:
+        self._unsupported(session, "locks are")
+
+    def unlock(self, session: VISASession) -> StatusCode:
+        self._unsupported(session, "locks are")
+
+    def enable_event(
+        self,
+        session: VISASession,
+        event_type: constants.EventType,
+        mechanism: constants.EventMechanism,
+        context: None = None,
+    ) -> StatusCode:
+        self._unsupported(session, "events are")
+
+    def disable_event(
+        self,
+        session: VISASession,
+        event_type: constants.EventType,
+        mechanism: constants.EventMechanism,
+    ) -> StatusCode:
+        """Nothing to disable: a resource's close() asks, so not raised."""
+        return StatusCode.error_nonsupported_operation
+
+    def discard_events(
+        self,
+        session: VISASession,
+        event_type: constants.EventType,
+        mechanism: constants.EventMechanism,
+    ) -> StatusCode:
+        """Nothing to discard: a resource's close() asks, so not raised."""
+        return StatusCode.error_nonsupported_operation

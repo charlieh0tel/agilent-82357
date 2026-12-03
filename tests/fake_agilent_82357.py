@@ -46,6 +46,10 @@ HARDWARE = 0x0A
 STANDBY = 0x0B
 TAKE_CONTROL = 0x0C
 ATN = 0x20
+# Auxiliary commands that release IFC and REN; with SET, that assert them.
+INTERFACE_CLEAR = 0x0F
+REMOTE_ENABLE = 0x10
+SET = 0x80
 # The hardware control register at power-up; an arbitrary value.
 HARDWARE_AT_RESET = 0xA8
 # Flags of a bus write and of a bus read.
@@ -68,7 +72,11 @@ LISTEN = 0x20
 TALK = 0x40
 UNLISTEN = 0x3F
 UNTALK = 0x5F
+GO_TO_LOCAL = 0x01
 SELECTED_DEVICE_CLEAR = 0x04
+GROUP_EXECUTE_TRIGGER = 0x08
+LOCAL_LOCKOUT = 0x11
+DEVICE_CLEAR = 0x14
 SERIAL_POLL_ENABLE = 0x18
 SERIAL_POLL_DISABLE = 0x19
 # The status byte's bit saying the instrument requests service.
@@ -93,7 +101,9 @@ def timed_out() -> Exception:
 class FakeInstrument:
     """An instrument on the fake GPIB.  Each message it hears goes to
     `answer`, whose reply, if any, it says next, EOI on its last byte.  A
-    serial poll reads `status_byte` and ends its request for service."""
+    serial poll reads `status_byte` and ends its request for service.
+    `clears`, `triggers` and `locals` count the device clears, group
+    execute triggers and go-to-locals it took."""
 
     def __init__(self, answer: Callable[[bytes], bytes | None] | None = None) -> None:
         self.answer = answer
@@ -102,6 +112,8 @@ class FakeInstrument:
         # Messages waiting to be read.
         self.output: deque[bytes] = deque()
         self.clears = 0
+        self.triggers = 0
+        self.locals = 0
         self.status_byte = 0
 
     def hear(self, message: bytes) -> None:
@@ -174,6 +186,10 @@ class FakeAdapter:
         self.register_writes: list[tuple[int, int]] = []
         self.registers: dict[int, int] = {HARDWARE: HARDWARE_AT_RESET}
         self.atn = False
+        # REN, the pulses of IFC, and the local lockouts sent.
+        self.ren = False
+        self.interface_clears = 0
+        self.lockouts = 0
         # Each run of bus commands, and each (data, EOI) sent.
         self.commands: list[bytes] = []
         self.sent: list[tuple[bytes, bool]] = []
@@ -285,6 +301,14 @@ class FakeAdapter:
             self.atn = True
         elif value == STANDBY:
             self.atn = False
+        elif value & ~SET == REMOTE_ENABLE:
+            self.ren = bool(value & SET)
+        elif value == INTERFACE_CLEAR | SET:
+            # The instruments are unaddressed; the firmware's own note of
+            # talking and listening is not its 9914's, and stays.
+            self.interface_clears += 1
+            self.listeners.clear()
+            self.talker = None
 
     def _read_register(self, register: int) -> int:
         if register == ADDRESS_STATUS:
@@ -337,11 +361,20 @@ class FakeAdapter:
             if self.talker != code & 0x1F:
                 self._saying = b""
             self.talker = code & 0x1F
-        elif code == SELECTED_DEVICE_CLEAR:
-            for address in self.listeners & self.instruments.keys():
+        elif code in (SELECTED_DEVICE_CLEAR, DEVICE_CLEAR):
+            cleared = ADDRESSES if code == DEVICE_CLEAR else self.listeners
+            for address in self.instruments.keys() & cleared:
                 self.instruments[address].clear()
                 if address == self.talker:
                     self._saying = b""
+        elif code == GROUP_EXECUTE_TRIGGER:
+            for address in self.listeners & self.instruments.keys():
+                self.instruments[address].triggers += 1
+        elif code == GO_TO_LOCAL:
+            for address in self.listeners & self.instruments.keys():
+                self.instruments[address].locals += 1
+        elif code == LOCAL_LOCKOUT:
+            self.lockouts += 1
         else:
             raise AssertionError(f"bus command {code:#04x}")
 

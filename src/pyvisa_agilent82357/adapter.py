@@ -355,7 +355,10 @@ LISTEN = 0x20
 TALK = 0x40
 UNLISTEN = 0x3F
 UNTALK = 0x5F
+GO_TO_LOCAL = 0x01
 SELECTED_DEVICE_CLEAR = 0x04
+GROUP_EXECUTE_TRIGGER = 0x08
+LOCAL_LOCKOUT = 0x11
 SERIAL_POLL_ENABLE = 0x18
 SERIAL_POLL_DISABLE = 0x19
 
@@ -902,10 +905,23 @@ class Link:
         self.address = address
         self.hardware = running | _HW_SYSTEM_CONTROLLER
         self.write_registers((_AUXILIARY, _REQUEST_CONTROL), (_HARDWARE, self.hardware))
+        self.interface_clear()
+        self.remote_enable(True)
+
+    def interface_clear(self) -> None:
+        """Pulse IFC."""
         self.auxiliary(_INTERFACE_CLEAR | _SET)
         time.sleep(INTERFACE_CLEAR_S)
         self.auxiliary(_INTERFACE_CLEAR)
-        self.auxiliary(_REMOTE_ENABLE | _SET)
+
+    def remote_enable(self, asserted: bool) -> None:
+        """Assert REN, or release it."""
+        self.auxiliary(_REMOTE_ENABLE | _SET if asserted else _REMOTE_ENABLE)
+
+    def set_address(self, address: int) -> None:
+        """Give the adapter another primary address of its own."""
+        self.write_registers((_ADDRESS, address))
+        self.address = address
 
     def idle(self) -> None:
         """The 9914 in reset, interrupts and LEDs off."""
@@ -1042,10 +1058,11 @@ class Link:
             )
         return data[0]
 
-    def send(self, data: bytes, timeout_ms: int) -> None:
-        """Data to the addressed listeners, EOI with the last byte."""
+    def send(self, data: bytes, timeout_ms: int, *, eoi: bool = True) -> None:
+        """Data to the addressed listeners, EOI with the last byte unless
+        `eoi` is false."""
         self.auxiliary(_STANDBY)
-        self._put(data, _WRITE_EOI, timeout_ms)
+        self._put(data, _WRITE_EOI if eoi else 0, timeout_ms)
 
     def receive(
         self, count: int, end_character: int | None, timeout_ms: int
