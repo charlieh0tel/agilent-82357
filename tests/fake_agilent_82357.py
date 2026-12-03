@@ -56,7 +56,12 @@ WRITE_COMPLETE = bytes([0x02, 0, 0, 0, 0, 0, 0, 0])
 LISTEN = 0x20
 TALK = 0x40
 UNLISTEN = 0x3F
+UNTALK = 0x5F
 SELECTED_DEVICE_CLEAR = 0x04
+SERIAL_POLL_ENABLE = 0x18
+SERIAL_POLL_DISABLE = 0x19
+# The status byte's bit saying the instrument requests service.
+REQUESTING_SERVICE = 0x40
 ADDRESSES = range(31)
 # The USB address a fake bus gives its first device.
 FIRST_ADDRESS = 5
@@ -69,7 +74,8 @@ def timed_out() -> Exception:
 
 class FakeInstrument:
     """An instrument on the fake GPIB.  Each message it hears goes to
-    `answer`, whose reply, if any, it says next, EOI on its last byte."""
+    `answer`, whose reply, if any, it says next, EOI on its last byte.  A
+    serial poll reads `status_byte` and ends its request for service."""
 
     def __init__(self, answer: Callable[[bytes], bytes | None] | None = None) -> None:
         self.answer = answer
@@ -78,6 +84,7 @@ class FakeInstrument:
         # Messages waiting to be read.
         self.output: deque[bytes] = deque()
         self.clears = 0
+        self.status_byte = 0
 
     def hear(self, message: bytes) -> None:
         self.heard.append(message)
@@ -134,6 +141,8 @@ class FakeAdapter:
         self.aborts: list[int] = []
         self.listeners: set[int] = set()
         self.talker: int | None = None
+        # Between serial poll enable and disable.
+        self.serial_poll = False
         # The message being read from the talker, not yet all taken.
         self._saying = b""
         # A bus read that has not answered: (count, flags, end character).
@@ -242,6 +251,12 @@ class FakeAdapter:
             self.listeners.clear()
         elif code & ~0x1F == LISTEN:
             self.listeners.add(code & 0x1F)
+        elif code == UNTALK:
+            self.talker = None
+        elif code == SERIAL_POLL_ENABLE:
+            self.serial_poll = True
+        elif code == SERIAL_POLL_DISABLE:
+            self.serial_poll = False
         elif code & ~0x1F == TALK:
             if self.talker != code & 0x1F:
                 self._saying = b""
@@ -259,6 +274,14 @@ class FakeAdapter:
         assert self._pending is not None and not self.atn
         count, flags, character = self._pending
         talker = self.instruments.get(self.talker) if self.talker is not None else None
+        if self.serial_poll:
+            if talker is None:
+                return None
+            assert count == 1, "a serial poll reads one byte"
+            status = talker.status_byte
+            talker.status_byte &= ~REQUESTING_SERVICE
+            self._pending = None
+            return bytes([status, ENDED_BY_COUNT])
         if not self._saying and talker and talker.output:
             self._saying = talker.output.popleft()
         if not self._saying:

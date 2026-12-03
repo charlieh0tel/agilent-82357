@@ -70,7 +70,8 @@ pyvisa resource raises, so MessageInstrument.read() raises TimeoutError.
 Every wait is bounded: a timeout that is not a finite positive number is
 refused.
 
-Not here: service requests, serial and parallel poll, secondary
+Not here: service requests (a serial poll reads one instrument's status
+byte, but nothing waits for SRQ), parallel poll, secondary
 addresses, more than one adapter, telling a write to an address with no
 listener from a write that timed out.  The interrupt endpoint is read only
 for a write's completion.
@@ -94,6 +95,9 @@ To check on a real adapter, none of it tried:
   byte is trusted only for EOI and the end character);
 - a reply whose bytes and flags byte fill whole USB packets: whether the
   bulk-in transfer then ends;
+- a serial poll: that a read of one byte after serial poll enable hands
+  over the status byte, whether or not the instrument sends EOI with it,
+  and that the bus is as before after serial poll disable and untalk;
 - a read that times out: that the abort's reply is one bulk-in transfer
   within ABORT_REPLY_TIMEOUT_MS, and that the next operation works;
   pyusb hands over what arrived when a transfer times out part-way, and
@@ -291,7 +295,10 @@ _WRITE_COMPLETE_INTERRUPT = 0x01
 _LISTEN = 0x20
 _TALK = 0x40
 _UNLISTEN = 0x3F
+_UNTALK = 0x5F
 _SELECTED_DEVICE_CLEAR = 0x04
+_SERIAL_POLL_ENABLE = 0x18
+_SERIAL_POLL_DISABLE = 0x19
 
 # (register, value) writes, in order: the adapter to its power-up state.
 _RESET = ((_LEDS, _FAIL_LED), (_RESET_REG, _RESET_TO_POWER_UP))
@@ -861,7 +868,8 @@ class GpibResource:
     termination.  read_bytes() reads exactly its count, across EOI.  The
     timeout, ms, bounds each transfer; when it passes, the read or write
     is aborted and pyvisa.errors.VisaIOError (error_timeout) raised.
-    clear() is a selected device clear.  close() sends nothing.
+    clear() is a selected device clear.  read_stb() is a serial poll.
+    close() sends nothing.
     """
 
     def __init__(self, link: _Link, address: int, own_address: int) -> None:
@@ -942,6 +950,35 @@ class GpibResource:
     def clear(self) -> None:
         link, timeout_ms = self._open()
         self._listen(link, timeout_ms, _SELECTED_DEVICE_CLEAR)
+
+    def read_stb(self) -> int:
+        """The status byte, by an IEEE 488.1 serial poll: unlisten, the
+        adapter to listen, serial poll enable and the instrument to talk;
+        one byte read; serial poll disable and untalk, sent also when the
+        read fails.  Bit 6 (0x40) is set if the instrument was requesting
+        service, and the poll ends the request."""
+        link, timeout_ms = self._open()
+        link.command(
+            bytes(
+                [
+                    _UNLISTEN,
+                    _LISTEN | self._own_address,
+                    _SERIAL_POLL_ENABLE,
+                    _TALK | self.address,
+                ]
+            ),
+            timeout_ms,
+        )
+        try:
+            data, ended = link.receive(1, None, timeout_ms)
+        finally:
+            link.command(bytes([_SERIAL_POLL_DISABLE, _UNTALK]), timeout_ms)
+        if len(data) != 1:
+            raise AdapterError(
+                f"GPIB address {self.address}: a serial poll read {len(data)}"
+                f" bytes, ended with flags {ended:#04x}"
+            )
+        return data[0]
 
     def close(self) -> None:
         self._link = None

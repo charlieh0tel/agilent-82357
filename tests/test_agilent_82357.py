@@ -8,11 +8,15 @@ from fake_agilent_82357 import (
     HARDWARE,
     HARDWARE_AT_RESET,
     LISTEN,
+    REQUESTING_SERVICE,
     SELECTED_DEVICE_CLEAR,
+    SERIAL_POLL_DISABLE,
+    SERIAL_POLL_ENABLE,
     STANDBY,
     TAKE_CONTROL,
     TALK,
     UNLISTEN,
+    UNTALK,
     FakeAdapter,
     FakeBus,
     FakeInstrument,
@@ -445,6 +449,39 @@ def test_clear() -> None:
     assert adapter.commands == [TO_LISTEN + bytes([SELECTED_DEVICE_CLEAR])]
     assert instrument.clears == 1
     assert adapter.sent == []
+
+
+# Bus commands before and after a serial poll's byte.
+POLL = bytes([UNLISTEN, LISTEN | DEFAULT_ADDRESS, SERIAL_POLL_ENABLE, TALK | ADDRESS])
+END_POLL = bytes([SERIAL_POLL_DISABLE, UNTALK])
+
+
+def test_read_stb_is_a_serial_poll() -> None:
+    adapter, instrument, resource = opened()
+    instrument.output.append(b"unread")
+    instrument.status_byte = REQUESTING_SERVICE | 0x10
+    assert resource.read_stb() == REQUESTING_SERVICE | 0x10
+    assert adapter.commands == [POLL, END_POLL]
+    assert adapter.reads == [(1, 0x03, 0)]
+    assert adapter.sent == []
+    assert not adapter.serial_poll and adapter.talker is None
+    # The poll ended the request, and took none of the output.
+    assert resource.read_stb() == 0x10
+    assert resource.read() == "unread"
+    assert adapter.unread == 0
+
+
+def test_read_stb_that_times_out_still_ends_the_poll() -> None:
+    bus = FakeBus(MODEL_A)
+    resource = Agilent82357(bus=bus).open_resource(RESOURCE)
+    with pytest.raises(pyvisa.errors.VisaIOError) as raised:
+        resource.read_stb()
+    assert raised.value.error_code == StatusCode.error_timeout
+    adapter = bus.adapter
+    assert adapter.commands == [POLL, END_POLL]
+    assert adapter.aborts == [FLUSH]
+    assert not adapter.serial_poll
+    assert adapter.unread == 0
 
 
 def test_closed_resource() -> None:
