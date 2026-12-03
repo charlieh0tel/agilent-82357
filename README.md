@@ -19,6 +19,9 @@ check).
 pip install agilent-82357
 ```
 
+Not yet on PyPI: until it is, `uv sync` in a checkout, or
+`pip install .` from one.
+
 Python 3.11 or later.  pyusb needs a libusb 1.0 library (Debian:
 `libusb-1.0-0`).
 
