@@ -53,3 +53,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: rhysd/actionlint@v1.7.12
+
+  # The one check branch protection requires, so that it names no matrix
+  # job: it passes only if every job above succeeded.
+  checks-passed:
+    if: always()
+    needs: [ci, mypy, actionlint]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: ${RESULTS}"
+          for result in ${RESULTS}; do
+            [[ "${result}" == "success" ]] || exit 1
+          done
