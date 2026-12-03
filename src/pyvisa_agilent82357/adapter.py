@@ -11,7 +11,11 @@ error queue, a serial poll, a refused command, a read with nothing to say
 3200 bytes, among them ones that end on a whole packet (64 bytes on the
 A, 512 on the B, the flags then in a packet of their own), and reads
 ended by a count one short of a packet and of a whole packet, with the
-rest read after.  Each was opened many times over.  Not tried: more than
+rest read after.  Each was opened many times over.  Tried too through
+the pyvisa backend (highlevel's docstring has what), and through the
+command: find, load-firmware with both adapters at once and the package's
+own files, query --serial.  Each adapter says a serial number of its
+own.  Not tried: more than
 one instrument on the bus, an instrument that requests service, and what
 "To check" below still lists.  The fake adapter
 (tests/fake_agilent_82357.py) is made from the same reading of the
@@ -179,10 +183,15 @@ To check on a real adapter, not tried:
   is 2000 ns;
 - the Linux agilent_82357a module, if loaded, holds the adapter: it is
   detached here;
-- two adapters at once: the serial-number string of each, read while
-  another handle has the adapter claimed and in use; an upload to one
-  while another is in use; two of a model without firmware, each followed
-  through its upload by its port.
+- the serial-number string asked of an adapter (where the host keeps
+  none) while another handle has the adapter claimed and in use;
+- an upload to one adapter while another is in use;
+- two adapters of a model without firmware, each followed through its
+  upload by its port;
+- an adapter that says the placeholder serial number;
+- an adapter unplugged while it is open;
+- a process ended by SIGTERM: taken to leave the adapter up as SIGKILL
+  does, which was tried.
 """
 
 import logging

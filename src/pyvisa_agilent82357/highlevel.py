@@ -2,8 +2,28 @@
 
 `pyvisa.ResourceManager("@agilent82357")` opens `GPIB<board>::<address>::INSTR`
 as pyvisa's GPIBInstrument and `GPIB<board>::INTFC` as its GPIBInterface, over
-adapter.Link.  Run only against the fake adapter (tests/fake_agilent_82357.py);
-adapter's docstring says what of the link was tried on adapters.
+adapter.Link.
+
+Tried on an 82357A and an 82357B, each with a Keithley 2015 at address
+22, through pyvisa's own resource manager, GPIBInstrument and
+GPIBInterface: write, read and query; read_raw to EOI and in 8-byte
+chunks; read_stb; clear; a read that times out (VI_ERROR_TMO) and the
+next query; about 95 queries a second; send_ifc; group_execute_trigger
+and assert_trigger, each a fresh reading; resources closed and opened
+again; both adapters open at once; boards assigned by serial number, in
+the argument and in AGILENT_82357_BOARDS.  Each adapter said a serial
+number of its own.  Seen at the Keithley's front panel, on the 82357B:
+REM on after a query, off after control_ren(address_gtl), off after REN
+was released and on again after it was asserted, staying on across a
+resource closed and opened again, and off with no beep when the manager
+closed.
+
+Not tried: an adapter that says the placeholder serial number; two
+adapters of one model; an adapter unplugged while open; a second
+instrument on a bus; the control_ren modes other than address_gtl,
+deassert and asrt; write and read on an INTFC, and its primary_address
+set; send_end false; a read ended by a termination character; Ctrl-C
+during a wait with an infinite timeout; SIGTERM.
 
 Boards.  The board number names an adapter.
 
@@ -48,6 +68,14 @@ library does the same when the library is collected and at exit.  It is a
 finalize and not an atexit function because it holds no reference to the
 library, so a library dropped earlier is shut down then, and it runs once.
 One thread at a time.
+
+A process killed outright runs none of that: SIGKILL, and SIGTERM where
+the program has no handler for it (Python's default ends the process with
+no cleanup; a library installs no signal handler).  The adapter is then
+left up, REN asserted and the instruments in remote.  The next bring-up
+copes: it unaddresses the bus, resets the 9914 (REN falls and rises, IFC
+pulses) and pauses before anyone is addressed (adapter's docstring has
+what was seen).
 
 What each call sends, `own` being the adapter's address:
 
