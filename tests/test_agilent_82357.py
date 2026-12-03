@@ -10,6 +10,8 @@ from fake_agilent_82357 import (
     ABORT,
     AUXILIARY,
     FIRST_ADDRESS,
+    FIRST_PORT,
+    FIRST_SERIAL,
     FULL_SPEED_PACKET,
     HARDWARE,
     HARDWARE_AT_RESET,
@@ -23,6 +25,7 @@ from fake_agilent_82357 import (
     TALK,
     UNLISTEN,
     UNTALK,
+    USB_BUS,
     WRITE_END_WAIT_MS,
     FakeAdapter,
     FakeBus,
@@ -56,6 +59,7 @@ from pyvisa_agilent82357.adapter import (
     firmware_path,
     load_firmware,
     parse_intel_hex,
+    ready_adapters,
 )
 
 # The instrument's primary address, and its resource.
@@ -168,7 +172,55 @@ def test_find_adapters(model: Model) -> None:
     for ready, state in ((False, State.BARE), (True, State.READY)):
         (found,) = find_adapters(FakeBus(model, ready=ready))
         assert (found.model, found.state) == (model, state)
-        assert str(found) == f"{model.name}, {state}, USB bus 1 address {FIRST_ADDRESS}"
+        serial = f" serial {FIRST_SERIAL}," if ready else ""
+        assert found.serial == (FIRST_SERIAL if ready else None)
+        assert found.path == (USB_BUS, FIRST_PORT)
+        assert str(found) == (
+            f"{model.name}, {state},{serial} USB bus 1 port 1 address {FIRST_ADDRESS}"
+        )
+
+
+def test_an_adapter_with_no_ports_and_no_serial_says_neither() -> None:
+    bus = FakeBus(MODEL_A, serial=None)
+    bus.adapter.port_numbers = None
+    (found,) = find_adapters(bus)
+    assert (found.serial, found.path) == (None, (USB_BUS,))
+    assert str(found) == f"82357A, ready, USB bus 1 address {FIRST_ADDRESS}"
+
+
+def test_find_adapters_reads_the_serial_of_each_with_firmware() -> None:
+    bus = FakeBus(MODEL_B, serial="MY2")
+    bus.add(MODEL_B, serial="MY1", ready=False)
+    bus.add(MODEL_A, serial="MY0")
+    assert [(a.model, a.state, a.serial, a.path) for a in find_adapters(bus)] == [
+        (MODEL_B, State.READY, "MY2", (USB_BUS, 1)),
+        (MODEL_B, State.BARE, None, (USB_BUS, 2)),
+        (MODEL_A, State.READY, "MY0", (USB_BUS, 3)),
+    ]
+    assert [a.serial for a in find_adapters(bus, MODEL_A)] == ["MY0"]
+
+
+@pytest.mark.parametrize("ports_known", [True, False])
+def test_ready_adapters_uploads_to_each_without_firmware(
+    firmware: Path, ports_known: bool
+) -> None:
+    bus = FakeBus(MODEL_B, serial="MY2", ready=False)
+    used = bus.add(MODEL_A, serial="MY3")
+    other = bus.add(MODEL_B, serial="MY1", ready=False)
+    if not ports_known:
+        for port in bus.ports:
+            port.port_numbers = port.adapter.port_numbers = None
+    found = ready_adapters(firmware, bus=bus)
+    assert [(a.model, a.state, a.serial) for a in found] == [
+        (MODEL_B, State.READY, "MY2"),
+        (MODEL_A, State.READY, "MY3"),
+        (MODEL_B, State.READY, "MY1"),
+    ]
+    # Each is the device that came back at its own port.
+    assert [a.device for a in found] == [port.adapter for port in bus.ports]
+    assert (bus.uploads, used.uploads, other.uploads) == (2, 0, 2)
+    assert bus.released == [*bus.history[:2], *other.history[:2]]
+    assert ready_adapters(bus=bus) == found
 
 
 def test_find_adapters_skips_other_products() -> None:
@@ -787,7 +839,7 @@ def test_main_find(
     monkeypatch.setattr(adapter_module, "LibusbBus", lambda: bus)
     assert main(["find"]) == 0
     assert capsys.readouterr().out == (
-        f"82357B, no firmware, USB bus 1 address {FIRST_ADDRESS}\n"
+        f"82357B, no firmware, USB bus 1 port 1 address {FIRST_ADDRESS}\n"
     )
     monkeypatch.setattr(bus, "devices", list)
     assert main(["find"]) == 1
@@ -811,7 +863,8 @@ def test_main_load_firmware(
     assert "no 82357A found" in capsys.readouterr().err
     assert main(["load-firmware", "--model", "82357B", str(firmware)]) == 0
     assert capsys.readouterr().out == (
-        f"82357B, ready, USB bus 1 address {FIRST_ADDRESS + 2}\n"
+        f"82357B, ready, serial {FIRST_SERIAL}, USB bus 1 port 1"
+        f" address {FIRST_ADDRESS + 2}\n"
     )
 
 

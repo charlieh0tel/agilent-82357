@@ -78,6 +78,11 @@ ADDRESSES = range(31)
 FULL_SPEED_PACKET = 64
 # The USB address a fake bus gives its first device.
 FIRST_ADDRESS = 5
+# The USB bus every fake device is on, and the port of a bus's first.
+USB_BUS = 1
+FIRST_PORT = 1
+# The serial number of a fake bus's first adapter.
+FIRST_SERIAL = "MY00000001"
 
 
 def timed_out() -> Exception:
@@ -133,7 +138,8 @@ class FakeAdapter:
     at the abort.  With `ends_late`, a reply is whole but its transfer ends
     only as it times out.  Either tells `elapse` the time that took, s.
     With `gone_at_release`, the loader's request that lets the CPU run
-    fails, the adapter having left the bus.
+    fails, the adapter having left the bus.  `serial` is its serial-number
+    string, which it has only with its firmware.
     """
 
     idVendor = VENDOR_ID
@@ -146,12 +152,17 @@ class FakeAdapter:
         address: int = FIRST_ADDRESS,
         released: Callable[[], None] | None = None,
         instruments: dict[int, FakeInstrument] | None = None,
+        serial: str | None = None,
+        port_numbers: tuple[int, ...] | None = (FIRST_PORT,),
     ) -> None:
         self.model = model
         self.ready = ready
         self.idProduct = model.ready_id if ready else model.bare_id
-        self.bus = 1
+        self.bus = USB_BUS
         self.address = address
+        self.port_numbers = port_numbers
+        # The serial-number string, which only the firmware has.
+        self.serial_number = serial if ready else None
         # Called when the loader lets the CPU run.
         self._released = released
         self.instruments = {} if instruments is None else instruments
@@ -423,23 +434,29 @@ class FakeAdapter:
         )
 
 
-class FakeBus:
-    """A USB bus with one adapter, which leaves and comes back at the next
-    address when its loader lets the CPU run: with firmware after
-    `uploads_needed` uploads, the model's count unless given, and after
-    `absent` polls of the bus.  With `returns` false it never comes back.
-    `instruments`, by primary address, are on the GPIB of each."""
+class FakePort:
+    """A USB port of a fake bus with an adapter in it, which leaves and
+    comes back at the bus's next address when its loader lets the CPU run:
+    with firmware after `uploads_needed` uploads, the model's count unless
+    given, and after `absent` polls of the bus.  With `returns` false it
+    never comes back.  `instruments`, by primary address, are on its GPIB."""
 
     def __init__(
         self,
+        bus: "FakeBus",
         model: Model,
         *,
+        port_numbers: tuple[int, ...] | None,
+        serial: str | None,
         ready: bool = True,
         absent: int = 2,
         returns: bool = True,
         uploads_needed: int | None = None,
     ) -> None:
+        self._bus = bus
         self.model = model
+        self.port_numbers = port_numbers
+        self.serial = serial
         self.uploads_needed = (
             model.uploads if uploads_needed is None else uploads_needed
         )
@@ -447,10 +464,8 @@ class FakeBus:
         self.absent = absent
         self.returns = returns
         self.uploads = 0
-        # Every device there has been, the latest last.
+        # Every device there has been in the port, the latest last.
         self.history: list[FakeAdapter] = []
-        self.claimed: list[UsbDevice] = []
-        self.released: list[UsbDevice] = []
         # Polls of the bus still to answer with nothing.
         self._away = 0
         self._present = True
@@ -461,9 +476,11 @@ class FakeBus:
             FakeAdapter(
                 self.model,
                 ready=ready,
-                address=FIRST_ADDRESS + len(self.history),
+                address=self._bus.next_address(),
                 released=self._unplug,
                 instruments=self.instruments,
+                serial=self.serial,
+                port_numbers=self.port_numbers,
             )
         )
 
@@ -477,13 +494,71 @@ class FakeBus:
     def adapter(self) -> FakeAdapter:
         return self.history[-1]
 
-    def devices(self) -> Sequence[UsbDevice]:
+    def poll(self) -> FakeAdapter | None:
+        """The adapter, if it is on the bus at this poll of it."""
         if not self._present:
-            return []
+            return None
         if self._away:
             self._away -= 1
-            return []
-        return [self.adapter]
+            return None
+        return self.adapter
+
+
+class FakeBus:
+    """A USB bus with an adapter in its first port (FakePort, which the
+    keywords are for), and one in another port for each add().  `adapter`,
+    `history`, `instruments` and `uploads` are the first port's."""
+
+    def __init__(
+        self, model: Model, *, serial: str | None = FIRST_SERIAL, **port: Any
+    ) -> None:
+        self.model = model
+        # USB addresses given so far.
+        self._plugged = 0
+        self.ports: list[FakePort] = []
+        self.claimed: list[UsbDevice] = []
+        self.released: list[UsbDevice] = []
+        self.add(model, serial=serial, **port)
+
+    def add(self, model: Model, *, serial: str | None, **port: Any) -> FakePort:
+        """Another adapter, in the next port."""
+        self.ports.append(
+            FakePort(
+                self,
+                model,
+                port_numbers=(FIRST_PORT + len(self.ports),),
+                serial=serial,
+                **port,
+            )
+        )
+        return self.ports[-1]
+
+    def next_address(self) -> int:
+        self._plugged += 1
+        return FIRST_ADDRESS + self._plugged - 1
+
+    @property
+    def adapter(self) -> FakeAdapter:
+        return self.ports[0].adapter
+
+    @property
+    def history(self) -> list[FakeAdapter]:
+        return self.ports[0].history
+
+    @property
+    def instruments(self) -> dict[int, FakeInstrument]:
+        return self.ports[0].instruments
+
+    @property
+    def uploads(self) -> int:
+        return self.ports[0].uploads
+
+    def devices(self) -> Sequence[UsbDevice]:
+        return [device for port in self.ports if (device := port.poll())]
+
+    def serial(self, device: UsbDevice) -> str | None:
+        assert isinstance(device, FakeAdapter)
+        return device.serial_number
 
     def claim(self, device: UsbDevice) -> None:
         self.claimed.append(device)

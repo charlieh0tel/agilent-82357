@@ -106,9 +106,20 @@ is raised as pyusb's usb.core.USBError.
 Every wait is bounded: a timeout that is not a finite positive number is
 refused.
 
+Several adapters.  An adapter with firmware has a USB serial-number
+string: the firmware's, 10 characters it takes from the adapter's EEPROM,
+"US12345678" if the EEPROM has none (docs/agilent_82357_protocol.md).
+One without firmware has no such string, and all of a model are then
+alike but for the USB port they are in.  find_adapters() reads the string of each
+adapter that has its firmware, by a control request on a handle of its
+own that claims and configures nothing.  An adapter is followed through
+an upload by its port: it comes back at the port it left, at an address
+no device had.  ready_adapters() uploads to every adapter that has no
+firmware, so that each has a serial number.
+
 Not here: service requests (a serial poll reads one instrument's status
 byte, but nothing waits for SRQ), parallel poll, secondary
-addresses, more than one adapter, telling a write to an address with no
+addresses, telling a write to an address with no
 listener from a write that timed out.  The interrupt endpoint is read only
 for a write's completion.
 
@@ -138,7 +149,11 @@ To check on a real adapter, not tried:
 - the T1 delay (T1_NS), which the reference sets to 800 ns; IEEE 488.1's
   is 2000 ns;
 - the Linux agilent_82357a module, if loaded, holds the adapter: it is
-  detached here.
+  detached here;
+- two adapters at once: the serial-number string of each, read while
+  another handle has the adapter claimed and in use; an upload to one
+  while another is in use; two of a model without firmware, each followed
+  through its upload by its port.
 """
 
 import logging
@@ -147,7 +162,7 @@ import os
 import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from importlib.resources import files
 from importlib.resources.abc import Traversable
@@ -451,6 +466,9 @@ class UsbDevice(Protocol):
     idProduct: int
     bus: int
     address: int
+    # The ports from the root hub down to the device; None where the
+    # backend cannot say.
+    port_numbers: tuple[int, ...] | None
 
     def ctrl_transfer(
         self,
@@ -475,6 +493,10 @@ class UsbBus(Protocol):
     def devices(self) -> Sequence[UsbDevice]:
         """The devices that may be adapters, in either state."""
 
+    def serial(self, device: UsbDevice) -> str | None:
+        """The device's serial-number string; None if it has none or it
+        cannot be read."""
+
     def claim(self, device: UsbDevice) -> None:
         """Make the device ready for bulk transfers."""
 
@@ -487,6 +509,24 @@ class LibusbBus:
 
     def devices(self) -> Sequence[UsbDevice]:
         return list(usb.core.find(find_all=True, idVendor=VENDOR_ID))
+
+    def serial(self, device: Any) -> str | None:
+        try:
+            serial: str | None = device.serial_number
+        except (usb.core.USBError, ValueError) as error:
+            # ValueError is pyusb's for a device whose strings it may not
+            # read (no permission).
+            logger.warning(
+                "USB bus %d address %d: serial number not read: %s",
+                device.bus,
+                device.address,
+                error,
+            )
+            return None
+        finally:
+            # The request opened the device.
+            usb.util.dispose_resources(device)
+        return serial
 
     def claim(self, device: Any) -> None:
         try:
@@ -522,26 +562,53 @@ class FoundAdapter:
     model: Model
     state: State
     device: UsbDevice
+    # The USB serial-number string; None without firmware, and if unread.
+    serial: str | None = None
+
+    @property
+    def path(self) -> tuple[int, ...]:
+        """Where the adapter is plugged in: its USB bus, then the ports
+        from the root hub down, if the backend says."""
+        return (self.device.bus, *(self.device.port_numbers or ()))
 
     def __str__(self) -> str:
+        bus, *ports = self.path
         return (
             f"{self.model.name}, {self.state},"
-            f" USB bus {self.device.bus} address {self.device.address}"
+            + (f" serial {self.serial}," if self.serial else "")
+            + f" USB bus {bus}"
+            + (f" port {'.'.join(map(str, ports))}" if ports else "")
+            + f" address {self.device.address}"
         )
+
+
+def _scan(bus: UsbBus, model: Model | None = None) -> list[FoundAdapter]:
+    """Every adapter on the bus, of `model` alone if given; no serial
+    number is read."""
+    return [
+        FoundAdapter(*known, device)
+        for device in bus.devices()
+        if device.idVendor == VENDOR_ID
+        and (known := _model(device.idProduct))
+        and model in (None, known[0])
+    ]
 
 
 def find_adapters(
     bus: UsbBus | None = None, model: Model | None = None
 ) -> list[FoundAdapter]:
     """Every adapter on the bus, with or without firmware; of `model`
-    alone if given."""
-    return [
-        FoundAdapter(*known, device)
-        for device in (bus or LibusbBus()).devices()
-        if device.idVendor == VENDOR_ID
-        and (known := _model(device.idProduct))
-        and model in (None, known[0])
-    ]
+    alone if given.  The serial number of each that has firmware is
+    read."""
+    bus = bus or LibusbBus()
+    return [_identified(bus, found) for found in _scan(bus, model)]
+
+
+def _identified(bus: UsbBus, found: FoundAdapter) -> FoundAdapter:
+    """The adapter with its serial number, if it has its firmware."""
+    if found.state is State.BARE:
+        return found
+    return replace(found, serial=bus.serial(found.device))
 
 
 def _only_adapter(bus: UsbBus, model: Model | None) -> FoundAdapter:
@@ -665,20 +732,50 @@ def _upload(device: UsbDevice, model: Model, records: Sequence[HexRecord]) -> No
         logger.info("%s: releasing the CPU: %s", model.name, error)
 
 
-def _reenumerated(bus: UsbBus, old: FoundAdapter) -> FoundAdapter:
-    """The adapter once it is back on the bus at another address."""
-    was = (old.device.bus, old.device.address)
+def _addresses(bus: UsbBus) -> set[tuple[int, int]]:
+    """The USB bus and address of every device that may be an adapter."""
+    return {(device.bus, device.address) for device in bus.devices()}
+
+
+def _reenumerated(
+    bus: UsbBus, old: FoundAdapter, before: set[tuple[int, int]]
+) -> FoundAdapter:
+    """The adapter once it is back on the bus: at the port it left, at an
+    address none of the devices `before` the upload had."""
     deadline = time.monotonic() + REENUMERATION_TIMEOUT_S
     while True:
-        for found in find_adapters(bus, old.model):
-            if (found.device.bus, found.device.address) != was:
-                return found
+        for found in _scan(bus, old.model):
+            address = (found.device.bus, found.device.address)
+            if found.path == old.path and address not in before:
+                return _identified(bus, found)
         if time.monotonic() >= deadline:
             raise AdapterError(
                 f"{old.model.name}: not back on the bus"
                 f" {REENUMERATION_TIMEOUT_S:g} s after the firmware upload"
             )
         time.sleep(REENUMERATION_POLL_S)
+
+
+def _with_firmware(
+    bus: UsbBus, found: FoundAdapter, firmware: Path | None
+) -> FoundAdapter:
+    """The adapter with its firmware: uploaded if it has none, as many
+    times as the model takes, each upload waited for until the adapter is
+    back on the bus.  Raises AdapterError if it does not come back or
+    comes back without firmware; FirmwareNotFound."""
+    if found.state is State.READY:
+        return found
+    model = found.model
+    records = firmware_records(model, firmware)
+    for _ in range(model.uploads):
+        logger.info("%s: uploading firmware", found)
+        before = _addresses(bus)
+        _upload(found.device, model, records)
+        bus.release(found.device)
+        found = _reenumerated(bus, found, before)
+        if found.state is State.READY:
+            return found
+    raise AdapterError(f"{found} after {model.uploads} uploads")
 
 
 def load_firmware(
@@ -688,25 +785,21 @@ def load_firmware(
     bus: UsbBus | None = None,
 ) -> FoundAdapter:
     """The one adapter on the bus (of `model`, if given: one of each may
-    then be on it), with its firmware: uploaded if it has
-    none, as many times as the model takes, each upload waited for until
-    the adapter is back on the bus.  The file is firmware_path()'s.
-    Raises AdapterError unless there is exactly one adapter, and if it
-    does not come back or comes back without firmware; FirmwareNotFound."""
+    then be on it), with its firmware, uploaded if it has none.  The file
+    is firmware_path()'s.  Raises AdapterError unless there is exactly
+    one adapter, and as an upload does; FirmwareNotFound."""
     bus = bus or LibusbBus()
-    found = _only_adapter(bus, model)
-    if found.state is State.READY:
-        return found
-    model = found.model
-    records = firmware_records(model, firmware)
-    for _ in range(model.uploads):
-        logger.info("%s: uploading firmware", found)
-        _upload(found.device, model, records)
-        bus.release(found.device)
-        found = _reenumerated(bus, found)
-        if found.state is State.READY:
-            return found
-    raise AdapterError(f"{found} after {model.uploads} uploads")
+    return _with_firmware(bus, _only_adapter(bus, model), firmware)
+
+
+def ready_adapters(
+    firmware: Path | None = None, *, bus: UsbBus | None = None
+) -> list[FoundAdapter]:
+    """Every adapter on the bus, each with its firmware and so its serial
+    number: uploaded, one adapter at a time, to each that has none.  The
+    file is firmware_path()'s.  Raises as an upload does."""
+    bus = bus or LibusbBus()
+    return [_with_firmware(bus, found, firmware) for found in find_adapters(bus)]
 
 
 def checked_address(address: int) -> int:
