@@ -103,6 +103,11 @@ class FakeAdapter:
     `instruments` are on its bus by primary address.  A write to an address
     with no instrument never completes.  A read with nothing to read never
     answers, until it is aborted.
+
+    With `late_part`, a read's transfer times out with that many bytes of
+    the message handed over and the adapter still reading: the rest comes
+    at the abort.  With `ends_late`, a reply is whole but its transfer ends
+    only as it times out.  Either tells `elapse` the time that took, s.
     """
 
     idVendor = VENDOR_ID
@@ -150,6 +155,10 @@ class FakeAdapter:
         self._bulk_in: deque[bytes] = deque()
         self._interrupts: deque[bytes] = deque()
         self._written = 0
+        self.late_part = 0
+        self.ends_late = False
+        # Called with the seconds a transfer that timed out took.
+        self.elapse: Callable[[float], None] | None = None
 
     def ctrl_transfer(
         self,
@@ -176,6 +185,7 @@ class FakeAdapter:
         self.aborts.append(wIndex)
         if self._pending is not None and wIndex:
             self._bulk_in.append(bytes([ENDED_BY_ABORT]))
+            self._saying = b""
         self._pending = None
         return bytes([~ABORT & 0xFF, 0])
 
@@ -310,12 +320,37 @@ class FakeAdapter:
         assert endpoint == BULK_IN
         if not self._bulk_in and self._pending is not None:
             assert size_or_buffer == self._pending[0] + 1
+            if (part := self._late_part()) is not None:
+                self._elapse(timeout)
+                return part
             if (reply := self._answer_read()) is not None:
                 self._bulk_in.append(reply)
+                if self.ends_late:
+                    self._elapse(timeout)
         if not self._bulk_in:
             raise timed_out()
         assert len(self._bulk_in[0]) <= size_or_buffer
         return self._bulk_in.popleft()
+
+    def _elapse(self, timeout_ms: int) -> None:
+        if self.elapse:
+            self.elapse(timeout_ms / 1000)
+
+    def _late_part(self) -> bytes | None:
+        """The first `late_part` bytes of the talker's message, if it has
+        more than that; the read stays pending."""
+        talker = self.instruments.get(self.talker) if self.talker is not None else None
+        if not self.late_part or self.serial_poll or talker is None:
+            return None
+        if not self._saying and talker.output:
+            self._saying = talker.output.popleft()
+        if len(self._saying) <= self.late_part:
+            return None
+        part, self._saying = (
+            self._saying[: self.late_part],
+            self._saying[self.late_part :],
+        )
+        return part
 
     @property
     def unread(self) -> int:

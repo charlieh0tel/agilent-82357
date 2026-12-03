@@ -64,7 +64,9 @@ is always system controller, with a primary address only, and compares all
 
 The adapter has no timeout of its own: a read lasts until the USB transfer
 times out, and then the transfer is aborted, what was read is dropped and
-the bus is free for the next operation.  A timed-out read or write raises
+the bus is free for the next operation.  A transfer that hands over bytes
+as it times out is aborted too, and is a timeout if the adapter was still
+reading.  A timed-out read or write raises
 pyvisa.errors.VisaIOError with StatusCode.error_timeout, which is what a
 pyvisa resource raises, so MessageInstrument.read() raises TimeoutError.
 Every wait is bounded: a timeout that is not a finite positive number is
@@ -100,8 +102,13 @@ To check on a real adapter, none of it tried:
   and that the bus is as before after serial poll disable and untalk;
 - a read that times out: that the abort's reply is one bulk-in transfer
   within ABORT_REPLY_TIMEOUT_MS, and that the next operation works;
-  pyusb hands over what arrived when a transfer times out part-way, and
-  that would be taken as a whole reply;
+- a bulk-in transfer that ends only as it times out: pyusb hands over what
+  arrived (usb/backend/libusb1.py) and raises nothing, so a reply that
+  comes at or after the timeout is followed by an abort, as a timeout is.
+  If the abort frees a reply, the adapter was still reading and the read
+  timed out; if it frees none, what came is the whole reply.  Whether the
+  adapter ever hands over part of a reply before the read ends, and that
+  an abort with nothing in progress does no harm;
 - a write's completion packet: that none is left over from an aborted
   write, and that unread packets (a read's completion, a service request)
   do no harm;
@@ -834,12 +841,18 @@ class _Link:
         )
         self.auxiliary(_STANDBY)
         self.device.write(self.model.bulk_out, request, timeout_ms)
+        deadline = time.monotonic() + timeout_ms / MS_PER_S
         try:
             reply = bytes(self.device.read(BULK_IN, count + 1, timeout_ms))
         except usb.core.USBTimeoutError as error:
             self._abandon_read(count)
             self.auxiliary(_TAKE_CONTROL)
             raise _timeout() from error
+        # pyusb raises nothing for a transfer that timed out with bytes in
+        # hand; they are the whole reply only if no read is left to abort.
+        if time.monotonic() >= deadline and self._abandon_read(count):
+            self.auxiliary(_TAKE_CONTROL)
+            raise _timeout()
         # The reference takes control after every read, for the 9914's
         # address status to be valid.
         self.auxiliary(_TAKE_CONTROL)
@@ -847,16 +860,19 @@ class _Link:
             raise AdapterError("a bus read answered nothing")
         return reply[:-1], reply[-1]
 
-    def _abandon_read(self, count: int) -> None:
-        """After a read timed out: abort it and take the reply that frees."""
+    def _abandon_read(self, count: int) -> bool:
+        """After a read's transfer timed out: abort the read and drop the
+        reply that frees.  False if it freed none: no read was in
+        progress."""
         self.abort(flush=True)
         try:
             dropped = self.device.read(BULK_IN, count + 1, ABORT_REPLY_TIMEOUT_MS)
         except usb.core.USBTimeoutError:
             logger.warning("no reply to the abort of a read; aborting again")
             self.abort(flush=False)
-        else:
-            logger.debug("read timed out; dropped %d bytes", max(len(dropped) - 1, 0))
+            return False
+        logger.debug("read timed out; dropped %d bytes", max(len(dropped) - 1, 0))
+        return True
 
 
 class GpibResource:

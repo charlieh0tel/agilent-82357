@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 
 import pytest
@@ -413,6 +414,54 @@ def test_read_timeout_aborts_and_recovers() -> None:
     with pytest.raises(pyvisa.errors.VisaIOError):
         resource.read_bytes(1)
     assert adapter.aborts == [FLUSH, FLUSH]
+
+
+class Clock:
+    """time.monotonic(), moved on by the fake adapter."""
+
+    def __init__(self) -> None:
+        self.now_s = 0.0
+
+    def now(self) -> float:
+        return self.now_s
+
+    def elapse(self, seconds: float) -> None:
+        self.now_s += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    clock = Clock()
+    monkeypatch.setattr(time, "monotonic", clock.now)
+    return clock
+
+
+def test_a_transfer_that_times_out_part_way_is_a_timeout(clock: Clock) -> None:
+    adapter, instrument, resource = opened()
+    adapter.elapse = clock.elapse
+    adapter.late_part = 4
+    # Its fourth byte would read as flags saying an end character.
+    instrument.output.append(b"+12\n345\n")
+    with pytest.raises(pyvisa.errors.VisaIOError) as raised:
+        resource.read()
+    assert raised.value.error_code == StatusCode.error_timeout
+    assert adapter.aborts == [FLUSH]
+    assert adapter.register_writes[-1] == (AUXILIARY, TAKE_CONTROL)
+    assert adapter.unread == 0
+    adapter.late_part = 0
+    instrument.output.append(b"next\n")
+    assert resource.read() == "next\n"
+
+
+def test_a_whole_reply_whose_transfer_ends_late_is_taken(clock: Clock) -> None:
+    adapter, instrument, resource = opened()
+    adapter.elapse = clock.elapse
+    adapter.ends_late = True
+    instrument.output.append(b"+1.5\n")
+    assert resource.read() == "+1.5\n"
+    # Nothing was left to abort: asked to flush, then aborted outright.
+    assert adapter.aborts == [FLUSH, 0]
+    assert adapter.register_writes[-1] == (AUXILIARY, TAKE_CONTROL)
 
 
 def test_read_timeout_with_no_abort_reply(monkeypatch: pytest.MonkeyPatch) -> None:
