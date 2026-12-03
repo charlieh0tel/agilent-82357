@@ -15,7 +15,9 @@ facts; no code is taken from it.  The firmware upload is as fxload does it
 (ezusb.c) and as the README beside the firmware says
 (https://github.com/fmhess/linux_gpib_firmware, agilent_82357a/).  The 9914
 register numbers and auxiliary commands are the TMS9914A's; the bus command
-bytes are IEEE 488.1's.
+bytes are IEEE 488.1's.  docs/agilent_82357_protocol.md is the protocol as
+the two firmware images implement it, read from their code; what is said
+here to be the firmware's is from it.
 
 USB IDs, vendor 0x0957:
 
@@ -52,9 +54,9 @@ an error code, 0 for none.
 - 0x01 writes bus bytes: two address bytes (unused here), flags, the count
   as 32 bits, least significant byte first, then the bytes.  It has no
   bulk-in reply: completion is bit 1 of the first byte of an interrupt-in
-  packet, and vendor request 0x04 with wValue 0xB0 then answers 6 bytes
-  (the firmware's count, docs/agilent_82357_protocol.md; _put asks for and
-  expects 8), the count written in bytes 2 to 5.
+  packet, and vendor request 0x04 with wValue 0xB0 then answers 6 bytes,
+  the firmware's: a state byte, the transfer's flags, and the count
+  written in bytes 2 to 5.
 - 0x03 reads bus bytes: two address bytes (unused), flags, the count as 32
   bits, the end character.  The reply is the bytes, then one byte of flags
   saying what ended the read (EOI 0x01, end character 0x08, abort 0x10,
@@ -213,7 +215,7 @@ _ABORT = 0xA0
 _STATUS = 0xB0
 _FLUSH = 0x01
 _ABORT_REPLY_SIZE = 2
-_STATUS_SIZE = 8
+_STATUS_SIZE = 6
 # Where the count written is in a status reply.
 _STATUS_COUNT = slice(2, 6)
 

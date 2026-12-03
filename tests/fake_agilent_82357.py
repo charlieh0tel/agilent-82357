@@ -51,6 +51,9 @@ HARDWARE_AT_RESET = 0xA8
 WRITE_EOI = 0x01
 WRITE_ATN = 0x10
 READ_UNTIL_CHARACTER = 0x04
+# How a status reply begins: the state byte (a transfer has finished) and
+# the transfer's flags (its count was reached).
+STATUS_HEAD = bytes([0x01, ENDED_BY_COUNT])
 # An interrupt packet saying a write is complete.
 WRITE_COMPLETE = bytes([0x02, 0, 0, 0, 0, 0, 0, 0])
 # Bus commands.
@@ -179,12 +182,9 @@ class FakeAdapter:
             return self._load(wValue, bytes(data_or_wLength))
         assert (bmRequestType, bRequest) == (VENDOR_IN, TRANSFER)
         if wValue == STATUS:
-            assert data_or_wLength == 8
-            return (
-                bytes([~STATUS & 0xFF, 0])
-                + self._written.to_bytes(4, "little")
-                + b"\0\0"
-            )
+            # Six bytes, however many are asked for.
+            assert data_or_wLength >= len(STATUS_HEAD) + 4
+            return STATUS_HEAD + self._written.to_bytes(4, "little")
         assert wValue == ABORT and data_or_wLength == 2
         self.aborts.append(wIndex)
         if self._pending is not None and wIndex:
