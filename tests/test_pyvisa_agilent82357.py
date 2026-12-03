@@ -40,6 +40,7 @@ from pyvisa.constants import (
 from pyvisa.errors import InvalidSession, VisaIOError
 from pyvisa.highlevel import VisaLibraryBase, get_wrapper_class, list_backends
 from pyvisa.resources import GPIBInstrument, GPIBInterface
+from usb.core import USBError
 
 import pyvisa_agilent82357
 from pyvisa_agilent82357 import adapter as adapter_module
@@ -729,6 +730,25 @@ def test_closing_the_manager_idles_every_adapter_brought_up(usb: FakeBus) -> Non
     for adapter in (my0, my2):
         assert not adapter.registers[HARDWARE] & HW_9914_RUNNING
     assert my1.register_writes == []
+
+
+def test_a_manager_whose_close_failed_can_be_closed_again(
+    usb: FakeBus, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rm = pyvisa.ResourceManager(BACKEND)
+    rm.open_resource(RESOURCE)
+
+    def unplugged(endpoint: int, data: bytes, timeout: int | None = None) -> int:
+        raise USBError("No such device")
+
+    monkeypatch.setattr(usb.adapter, "write", unplugged)
+    with pytest.raises(USBError):
+        rm.close()
+    # The device was given up all the same, and the next close has
+    # nothing left to do.
+    assert usb.released == [usb.adapter]
+    rm.close()
+    assert usb.released == [usb.adapter]
 
 
 def test_a_manager_dropped_unclosed_idles_its_adapters(usb: FakeBus) -> None:

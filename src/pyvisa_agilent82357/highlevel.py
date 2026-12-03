@@ -848,10 +848,13 @@ class Agilent82357Library(VisaLibraryBase):
         resource manager closes every session, idles every adapter brought
         up and gives up its USB device."""
         if session in self._managers:
-            self._managers.discard(session)
-            if not self._managers:
+            if len(self._managers) == 1:
                 self._sessions.clear()
+                # If idling an adapter raises, the manager stays to be
+                # closed again, as pyvisa does when it is collected; the
+                # devices are given up by then, and nothing is left to do.
                 _shut_down(self._bus, self._boards)
+            self._managers.discard(session)
         elif session in self._sessions:
             self._close_session(session)
         else:
