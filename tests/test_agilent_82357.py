@@ -105,6 +105,7 @@ UNTIL_CHARACTER = 0x04
 def no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(adapter_module, "REENUMERATION_POLL_S", 0.0)
     monkeypatch.setattr(adapter_module, "INTERFACE_CLEAR_S", 0.0)
+    monkeypatch.setattr(adapter_module, "BUS_SETTLE_S", 0.0)
 
 
 @pytest.fixture
@@ -500,6 +501,34 @@ def test_a_running_bit_read_from_a_9914_in_reset_does_not_stop_the_bring_up(
     resource.write("*RST")
     assert instrument.heard == [b"*RST"]
     assert adapter.unread == 0
+
+
+def test_the_bring_up_ends_with_a_pause_before_anyone_is_addressed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bus = FakeBus(MODEL_A)
+    bus.instruments[ADDRESS] = FakeInstrument()
+    adapter = bus.adapter
+    # Each sleep: its seconds, and the register writes and commands so far.
+    sleeps: list[tuple[float, int, int]] = []
+    monkeypatch.setattr(adapter_module, "INTERFACE_CLEAR_S", 0.001)
+    monkeypatch.setattr(adapter_module, "BUS_SETTLE_S", 0.1)
+    monkeypatch.setattr(
+        time,
+        "sleep",
+        lambda seconds: sleeps.append(
+            (seconds, len(adapter.register_writes), len(adapter.commands))
+        ),
+    )
+    with Agilent82357(bus=bus) as manager:
+        resource = manager.open_resource(RESOURCE)
+        brought_up = len(adapter.register_writes)
+        assert adapter.register_writes[-1] == (AUXILIARY, REN_ON)
+        resource.write("*RST")
+        # Opening another resource does not bring up, nor pause, again.
+        manager.open_resource("GPIB0::12::INSTR")
+    # IFC is held, and then the pause, after REN and before any command.
+    assert sleeps == [(0.001, brought_up - 2, 0), (0.1, brought_up, 0)]
 
 
 def test_open_uploads_first(firmware: Path) -> None:

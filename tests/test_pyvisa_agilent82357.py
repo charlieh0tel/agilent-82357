@@ -87,6 +87,7 @@ HW_9914_RUNNING = 0x01
 def fresh(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(adapter_module, "REENUMERATION_POLL_S", 0.0)
     monkeypatch.setattr(adapter_module, "INTERFACE_CLEAR_S", 0.0)
+    monkeypatch.setattr(adapter_module, "BUS_SETTLE_S", 0.0)
     monkeypatch.delenv(BOARDS_VARIABLE, raising=False)
     monkeypatch.delenv(FIRMWARE_VARIABLE, raising=False)
     # pyvisa keeps one library, and its manager, for each library path.

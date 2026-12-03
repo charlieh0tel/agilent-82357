@@ -119,6 +119,16 @@ logged at debug level, on a bus with no instrument (no acceptor) and
 when the 9914 is in reset, whose running bit in the hardware register
 reads set even after idle().
 
+After the bring-up.  start() ends with a pause of BUS_SETTLE_S, 100 ms,
+before any instrument is addressed.  A process killed outright (SIGKILL,
+or SIGTERM with no handler) leaves the adapter up, and the next bring-up
+resets the 9914, so that REN falls and rises and IFC pulses.  A Keithley
+2015 addressed at once after that took nothing for one 1.5 s timeout in
+22 of 46 trials, at times leaving -420 or -410; in none of 40 with a
+pause of 50 ms or more, and in none of 24 with the 100 ms.  The killed
+process leaves nothing stale in the adapter (the status request and both
+IN endpoints read empty), and untalking after each read did not help.
+
 Several adapters.  An adapter with firmware has a USB serial-number
 string: the firmware's, 10 characters it takes from the adapter's EEPROM,
 "US12345678" if the EEPROM has none (docs/agilent_82357_protocol.md),
@@ -244,6 +254,9 @@ T1_STEP_NS = 21
 T1_BITS = range(0x11, 0x73)
 # Address status readings taken for ATN before giving up.
 ATN_POLLS = 10
+# How long instruments are given after the bring-up before they are
+# addressed.
+BUS_SETTLE_S = 0.1
 # How long the untalk and unlisten before the bus is let go may take.
 UNADDRESS_TIMEOUT_MS = 500
 
@@ -946,6 +959,11 @@ class Link:
         self.write_registers((_AUXILIARY, _REQUEST_CONTROL), (_HARDWARE, self.hardware))
         self.interface_clear()
         self.remote_enable(True)
+        # Instruments see IFC, and REN fall and rise if the adapter was up
+        # (left so by a process that was killed): a Keithley 2015 addressed
+        # at once took nothing for 1.5 s about every other time, and never
+        # after 50 ms.
+        time.sleep(BUS_SETTLE_S)
 
     def interface_clear(self) -> None:
         """Pulse IFC."""
