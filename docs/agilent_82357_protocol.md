@@ -423,8 +423,11 @@ address tables and the GPIF waveforms are the same (C).  Differences:
 | Start-up | always sets RENUM and reconnects | skips that if RENUM is set |
 | Version string | "82357A (041012-10:21)" | "82357B ()" |
 
-Why the 82357B is reported to need its firmware twice (**I**; the EEPROM
-contents are **U**):
+Why the 82357B needs its firmware twice (**I**, and seen on one: its
+EEPROM read back through registers 0x0F and 0x10 holds the FX2 header
+0xC0 and 7 more bytes at 0 to 7, 0x00 at 8, 0x55 at 9, a 10-character
+serial number at 10 to 19, 0xAA at 20; the first upload came back as
+0x0518 and the second as 0x0718):
 
 - The first thing either firmware does is read ONE byte from the EEPROM
   at whatever address the chip's boot loader left, and require 0x55 or
@@ -463,7 +466,7 @@ contents are **U**):
 
 ## What to check on an adapter
 
-1. Status request (wValue 0xB0) returns 6 bytes.
+1. Status request (wValue 0xB0) returns 6 bytes.  Seen on both.
 2. A write's interrupt packet: byte 0 bit 1, byte 1 = 0x20, bytes 2-5 =
    the count.
 3. A read of exactly 63 bytes (64k - 1; on a high-speed 82357B 511):
@@ -476,6 +479,7 @@ contents are **U**):
 8. 82357B: read register 0x10 repeatedly after writing register 0x0F = 0
    to dump the EEPROM; bytes 7, 8 and 9 settle section 9.  Do not write
    register 0x10.
+   Done on one 82357B: section 9.
 9. 82357B after the first upload: FAIL LED on, READY off.
 10. 82357B: a write of 1 or 2 bytes followed at once by another bulk OUT
     packet: whether that packet is lost.
@@ -486,6 +490,9 @@ contents are **U**):
 13. Time off the bus at renumeration (about 1.5 s or 3 s expected).
 14. T1: register 0x0E count against DAV timing on the bus.
 15. Port and pin roles marked U or I in section 1.
+16. Seen on both: SET_CONFIGURATION sent to an adapter already configured
+    leaves bulk commands unanswered (the control endpoint still answers);
+    whether a data toggle is the cause is not established.
 
 ## Consequences for agilent_82357.py
 
