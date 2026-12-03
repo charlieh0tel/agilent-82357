@@ -27,13 +27,25 @@ Boards.  The board number names an adapter.
   none, whichever board was asked for, and the numbers are given after.
   The file is adapter.firmware_path()'s: AGILENT_82357_FIRMWARE, else the
   package's own.
-- A board that is open keeps its adapter until its last session closes.
+- A board keeps its adapter from its first session until the resource
+  manager is closed, whatever is plugged in or taken out meanwhile; an
+  adapter taken out and put back has no firmware, and is that board again
+  only after the manager is closed.
 
 Sessions.  The first session on a board claims the adapter, sets it up as
-system controller at primary address 21, pulses IFC and asserts REN; later
-sessions on the board share the link.  Closing the board's last session
-puts the 9914 in reset (REN falls) and gives up the USB device, and
-closing the resource manager closes every session.  One thread at a time.
+system controller at primary address 21, pulses IFC and asserts REN.  The
+adapter then stays up, REN asserted, until the resource manager is closed:
+every later session on the board shares the link, and one opened after
+all were closed sends no bring-up and no IFC.  Closing a session sends
+nothing.  Closing the resource manager closes every session, puts each
+adapter's 9914 in reset (REN falls) and gives up the USB devices.  A
+manager never closed is closed by pyvisa at interpreter exit, or when it
+is collected; should neither happen (the library was used with no
+manager, or pyvisa's close failed part-way), a weakref.finalize on the
+library does the same when the library is collected and at exit.  It is a
+finalize and not an atexit function because it holds no reference to the
+library, so a library dropped earlier is shut down then, and it runs once.
+One thread at a time.
 
 What each call sends, `own` being the adapter's address:
 
@@ -97,9 +109,10 @@ import os
 import re
 from collections.abc import Callable, Iterable
 from contextlib import ExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from itertools import count
 from typing import Any, NoReturn, TypeVar
+from weakref import finalize
 
 from pyvisa import attributes, constants, rname
 from pyvisa.constants import (
@@ -132,6 +145,7 @@ from pyvisa_agilent82357.adapter import (
     FoundAdapter,
     LibusbBus,
     Link,
+    UsbBus,
     describe_ending,
     ready_adapters,
     timeouts_as_visa,
@@ -219,18 +233,31 @@ class _Refused(Exception):
 
 @dataclass
 class _Board:
-    """An adapter in use, and what the sessions on it share."""
+    """An adapter brought up, and what the sessions on it share."""
 
     number: int
     found: FoundAdapter
     link: Link
-    # Handles of the sessions open on it.
-    sessions: set[int] = field(default_factory=set)
     # REN, as last driven; Link.start() asserts it.
     remote: bool = True
     # The session whose last read ended by its count, with nothing on the
     # bus since: its next read goes on without addressing.
     reading: int | None = None
+
+
+def _shut_down(bus: UsbBus, boards: dict[int, _Board]) -> None:
+    """Idle each board's adapter and give up its USB device, each whatever
+    the others raise, and forget the boards."""
+    with ExitStack() as stack:
+        for board in boards.values():
+            stack.callback(bus.release, board.found.device)
+            stack.callback(_idle, board.link)
+        boards.clear()
+
+
+def _idle(link: Link) -> None:
+    with timeouts_as_visa():
+        link.idle()
 
 
 class _Session:
@@ -558,9 +585,11 @@ class Agilent82357Library(VisaLibraryBase):
     def _init(self) -> None:
         # Board number -> serial number, if assigned; else none.
         self._serials = parse_boards(self.library_path)
-        self._bus = LibusbBus()
-        # Board number -> the board, for those with a session open.
+        self._bus: UsbBus = LibusbBus()
+        # Board number -> the board, for those brought up.
         self._boards: dict[int, _Board] = {}
+        # Should close() never shut them down.
+        finalize(self, _shut_down, self._bus, self._boards)
         # Handle -> session, and the handles of resource managers.
         self._sessions: dict[int, _Session] = {}
         self._managers: set[int] = set()
@@ -617,7 +646,7 @@ class Agilent82357Library(VisaLibraryBase):
         return boards
 
     def _board(self, number: int, resource_name: str) -> _Board:
-        """The board, brought up if no session is open on it."""
+        """The board, brought up if it has not been."""
         if number in self._boards:
             return self._boards[number]
         adapters = self._adapters()
@@ -641,8 +670,9 @@ class Agilent82357Library(VisaLibraryBase):
             used = board.found.device
             if (used.bus, used.address) == (found.device.bus, found.device.address):
                 raise AdapterError(
-                    f"{resource_name}: {found} is open as GPIB{board.number}:"
-                    " the adapters on the bus changed, and so the numbers"
+                    f"{resource_name}: {found} is up as GPIB{board.number}:"
+                    " the adapters on the bus changed, and so the numbers;"
+                    " close the resource manager for the new ones"
                 )
         with ExitStack() as stack:
             # Given up again if the bring-up fails.
@@ -720,57 +750,48 @@ class Agilent82357Library(VisaLibraryBase):
                 StatusCode.error_nonsupported_operation,
                 f"{resource_name}: secondary addresses are not supported",
             )
+        if address is not None and address == self._own_address(number):
+            self._fail(
+                session,
+                StatusCode.error_resource_not_found,
+                f"{resource_name}: {address} is the adapter's own address",
+            )
         board = self._board(number, resource_name)
         handle = next(self._handles)
         opened: _Session
         if isinstance(parsed, rname.GPIBInstr):
             assert address is not None
-            if address == board.link.address:
-                self._release_unused(board)
-                self._fail(
-                    session,
-                    StatusCode.error_resource_not_found,
-                    f"{resource_name}: {address} is the adapter's own address",
-                )
             opened = _InstrumentSession(board, handle, parsed, session, address)
         else:
             opened = _InterfaceSession(board, handle, parsed, session)
-        board.sessions.add(handle)
         self._sessions[handle] = opened
         return VISASession(handle), self.handle_return_value(
             VISASession(handle), StatusCode.success
         )
 
-    def _release_unused(self, board: _Board) -> None:
-        """Idle the board's adapter and give it up, if no session is open
-        on it."""
-        if board.sessions:
-            return
-        del self._boards[board.number]
-        try:
-            with timeouts_as_visa():
-                board.link.idle()
-        finally:
-            self._bus.release(board.found.device)
+    def _own_address(self, number: int) -> int:
+        """The primary address of the board's adapter, or the one it will
+        be brought up at."""
+        if number in self._boards:
+            return self._boards[number].link.address
+        return DEFAULT_ADDRESS
 
     def _close_session(self, handle: int) -> None:
         board = self._sessions.pop(handle).board
-        board.sessions.discard(handle)
         if board.reading == handle:
             board.reading = None
-        self._release_unused(board)
 
     def close(
         self, session: VISASession | VISAEventContext | VISARMSession
     ) -> StatusCode:
-        """Close a session, and with a board's last its adapter; closing
-        a resource manager closes every session."""
+        """Close a session, which sends nothing.  Closing the last
+        resource manager closes every session, idles every adapter brought
+        up and gives up its USB device."""
         if session in self._managers:
             self._managers.discard(session)
-            with ExitStack() as stack:
-                # Each is closed whatever the others raise.
-                for handle in list(self._sessions):
-                    stack.callback(self._close_session, handle)
+            if not self._managers:
+                self._sessions.clear()
+                _shut_down(self._bus, self._boards)
         elif session in self._sessions:
             self._close_session(session)
         else:

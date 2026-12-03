@@ -1,6 +1,7 @@
 """The pyvisa backend, through pyvisa's own resource manager and resources,
 on the fake adapter."""
 
+import gc
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -9,8 +10,10 @@ from weakref import WeakValueDictionary
 import pytest
 import pyvisa
 from fake_agilent_82357 import (
+    AUXILIARY,
     GO_TO_LOCAL,
     GROUP_EXECUTE_TRIGGER,
+    HARDWARE,
     LISTEN,
     LOCAL_LOCKOUT,
     READ_UNTIL_CHARACTER,
@@ -70,6 +73,11 @@ TO_LISTEN = bytes([UNLISTEN, TALK | DEFAULT_ADDRESS, LISTEN | ADDRESS])
 TO_TALK = bytes([UNLISTEN, LISTEN | DEFAULT_ADDRESS, TALK | ADDRESS])
 # The register holding the adapter's own address.
 ADDRESS_REG = 4
+# The firmware's registers and values an idled adapter is checked by.
+LEDS = 0x0B
+PROTOCOL = 0x0D
+CHIP_RESET_ON = 0x80
+HW_9914_RUNNING = 0x01
 
 
 @pytest.fixture(autouse=True)
@@ -664,23 +672,79 @@ def test_sessions_on_a_board_share_its_link(
         "GPIB0::9::INSTR",
         "GPIB0::INTFC",
     ]
-    first.close()
-    interface.close()
-    assert usb.released == []
-    assert len(adapter.register_writes) == writes
-    second.close()
-    # The last one closed idles the adapter and gives the device up.
+
+
+def test_an_adapter_stays_up_until_the_manager_is_closed(usb: FakeBus) -> None:
+    adapter = usb.adapter
+    with manager() as rm:
+        first = rm.open_resource(RESOURCE)
+        writes = len(adapter.register_writes)
+        first.close()
+        # Closing the board's only session sends nothing: REN stays.
+        assert (usb.released, len(adapter.register_writes)) == ([], writes)
+        assert adapter.ren
+        # And the next one opened brings nothing up and pulses no IFC.
+        with rm.open_resource(RESOURCE, write_termination="") as again:
+            assert isinstance(again, GPIBInstrument)
+            again.write("X")
+        assert usb.claimed == [adapter]
+        assert adapter.interface_clears == 1
+        assert usb.instruments[ADDRESS].heard == [b"X"]
+        assert usb.released == []
+        writes = len(adapter.register_writes)
+    # Closing the manager idles the adapter and gives the device up.
     assert usb.released == [adapter]
-    assert len(adapter.register_writes) > writes
-    assert not adapter.registers[0x0A] & 0x01
-    # And the next brings it up again.
-    with rm.open_resource(RESOURCE) as again:
-        assert isinstance(again, GPIBInstrument)
+    assert adapter.register_writes[writes:] == [
+        (AUXILIARY, CHIP_RESET_ON),
+        (HARDWARE, adapter.registers[HARDWARE]),
+        (PROTOCOL, 0),
+        (0, 0),
+        (1, 0),
+        (LEDS, 0),
+    ]
+    assert not adapter.registers[HARDWARE] & HW_9914_RUNNING
+    assert adapter.unread == 0
+    # A manager made after brings it up again.
+    with manager() as rm:
+        rm.open_resource(RESOURCE)
         assert usb.claimed == [adapter, adapter]
         assert adapter.interface_clears == 2
-        again.write("X")
     assert usb.released == [adapter, adapter]
-    assert adapter.unread == 0
+
+
+def test_closing_the_manager_idles_every_adapter_brought_up(usb: FakeBus) -> None:
+    my0, my1, my2 = two_more(usb)
+    with manager() as rm:
+        rm.open_resource("GPIB2::INTFC").close()
+        rm.open_resource("GPIB0::INTFC").close()
+        assert usb.released == []
+    assert sorted(usb.released, key=id) == sorted([my0, my2], key=id)
+    for adapter in (my0, my2):
+        assert not adapter.registers[HARDWARE] & HW_9914_RUNNING
+    assert my1.register_writes == []
+
+
+def test_a_manager_dropped_unclosed_idles_its_adapters(usb: FakeBus) -> None:
+    rm = pyvisa.ResourceManager(BACKEND)
+    rm.open_resource(RESOURCE)
+    assert usb.released == []
+    del rm
+    gc.collect()
+    assert usb.released == [usb.adapter]
+    assert not usb.adapter.registers[HARDWARE] & HW_9914_RUNNING
+
+
+def test_a_library_dropped_with_no_manager_closed_idles_its_adapters(
+    usb: FakeBus,
+) -> None:
+    library = Agilent82357Library(BY_SERIAL)
+    session, _ = library.open_default_resource_manager()
+    library.open(session, RESOURCE)
+    assert (usb.claimed, usb.released) == ([usb.adapter], [])
+    del library
+    gc.collect()
+    assert usb.released == [usb.adapter]
+    assert not usb.adapter.registers[HARDWARE] & HW_9914_RUNNING
 
 
 def test_a_closed_resource_and_a_closed_manager(usb: FakeBus) -> None:
@@ -699,7 +763,7 @@ def test_a_closed_resource_and_a_closed_manager(usb: FakeBus) -> None:
             rm.visalib.close(session)
         assert status_of(raised) == StatusCode.error_invalid_object
         assert usb.released == []
-    # Closing the manager closed the other, and so the adapter.
+    # Closing the manager closed the other, and the adapter.
     assert usb.released == [usb.adapter]
     with pytest.raises(InvalidSession):
         other.session  # noqa: B018
@@ -886,21 +950,22 @@ def test_listing_uploads_too(monkeypatch: pytest.MonkeyPatch) -> None:
         assert usb.uploads == 1
 
 
-def test_an_open_board_keeps_its_adapter_when_the_numbers_change(
-    usb: FakeBus, rm: pyvisa.ResourceManager
-) -> None:
-    first = rm.open_resource(RESOURCE)
-    assert isinstance(first, GPIBInstrument)
-    earlier = usb.add(MODEL_A, serial="MY0")
-    # Board 0 is still the adapter it was opened on.
-    again = rm.open_resource("GPIB0::INTFC")
-    first.write("X")
-    assert usb.claimed == [usb.adapter]
-    assert usb.adapter.sent == [(b"X\r\n", True)]
-    # Board 1 is now that adapter too, and is refused.
-    with pytest.raises(AdapterError, match="is open as GPIB0: the adapters"):
-        rm.open_resource("GPIB1::INTFC")
-    first.close()
-    again.close()
-    rm.open_resource("GPIB0::INTFC")
-    assert usb.claimed[-1] is earlier.adapter
+def test_a_board_keeps_its_adapter_when_the_numbers_change(usb: FakeBus) -> None:
+    with manager() as rm:
+        first = rm.open_resource(RESOURCE)
+        assert isinstance(first, GPIBInstrument)
+        earlier = usb.add(MODEL_A, serial="MY0")
+        # Board 0 is still the adapter it was brought up on, also for a
+        # session opened after all were closed.
+        first.close()
+        again = rm.open_resource(RESOURCE, write_termination="")
+        assert isinstance(again, GPIBInstrument)
+        again.write("X")
+        assert usb.claimed == [usb.adapter]
+        assert usb.adapter.sent == [(b"X", True)]
+        # Board 1 is now that adapter too, and is refused.
+        with pytest.raises(AdapterError, match="is up as GPIB0: the adapters"):
+            rm.open_resource("GPIB1::INTFC")
+    with manager() as rm:
+        rm.open_resource("GPIB0::INTFC")
+        assert usb.claimed[-1] is earlier.adapter
