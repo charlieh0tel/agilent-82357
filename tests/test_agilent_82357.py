@@ -23,6 +23,7 @@ from fake_agilent_82357 import (
     TALK,
     UNLISTEN,
     UNTALK,
+    WRITE_END_WAIT_MS,
     FakeAdapter,
     FakeBus,
     FakeInstrument,
@@ -372,9 +373,23 @@ def test_write_timeout_aborts() -> None:
     with pytest.raises(pyvisa.errors.VisaIOError):
         resource.write("*RST")
     assert bus.adapter.aborts == [0]
+    # The aborted write's own write-end packet is taken.
+    assert bus.adapter.unread == 0
     bus.instruments[ADDRESS] = instrument = FakeInstrument()
     resource.write("*CLS")
     assert instrument.heard == [b"*CLS"]
+
+
+def test_an_aborted_write_with_no_write_end_packet_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    bus = FakeBus(MODEL_A)
+    resource = Agilent82357(bus=bus).open_resource(RESOURCE, timeout=50)
+    monkeypatch.setattr(agilent_82357, "WRITE_END_TIMEOUT_MS", WRITE_END_WAIT_MS - 1)
+    with pytest.raises(pyvisa.errors.VisaIOError) as raised:
+        resource.write("*RST")
+    assert raised.value.error_code == StatusCode.error_timeout
+    assert "no write-end packet" in caplog.text
 
 
 def test_read_ended_by_eoi() -> None:

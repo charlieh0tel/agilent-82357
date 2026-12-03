@@ -56,6 +56,10 @@ READ_UNTIL_CHARACTER = 0x04
 STATUS_HEAD = bytes([0x01, ENDED_BY_COUNT])
 # An interrupt packet saying a write is complete.
 WRITE_COMPLETE = bytes([0x02, 0, 0, 0, 0, 0, 0, 0])
+# The write-end packet of an aborted write, none of its bytes written, and
+# how long an interrupt transfer must wait to get it, ms.
+WRITE_ABORTED = bytes([0x02, ENDED_BY_ABORT, 0, 0, 0, 0, 0, 0])
+WRITE_END_WAIT_MS = 50
 # Bus commands.
 LISTEN = 0x20
 TALK = 0x40
@@ -111,7 +115,9 @@ class FakeAdapter:
     transfer unless this one asked for more than the reply.
 
     `instruments` are on its bus by primary address.  A write to an address
-    with no instrument never completes.  A read with nothing to read never
+    with no instrument never completes; aborted, it ends with a write-end
+    packet that says so, which comes only to an interrupt transfer that
+    waits WRITE_END_WAIT_MS.  A read with nothing to read never
     answers, until it is aborted.
 
     With `late_part`, a read's transfer times out with that many bytes of
@@ -168,6 +174,10 @@ class FakeAdapter:
         self._interrupts: deque[bytes] = deque()
         self._written = 0
         self.late_part = 0
+        # A write is on the bus and has not ended.
+        self._writing = False
+        # The write-end packet of an aborted write, not yet taken.
+        self._aborted_write: bytes | None = None
         self.packet = FULL_SPEED_PACKET
         self.gone_at_release = False
         self.ends_late = False
@@ -194,6 +204,9 @@ class FakeAdapter:
             return STATUS_HEAD + self._written.to_bytes(4, "little")
         assert wValue == ABORT and data_or_wLength == 2
         self.aborts.append(wIndex)
+        if self._writing:
+            self._writing = False
+            self._aborted_write = WRITE_ABORTED
         if self._pending is not None and wIndex:
             self._bulk_in.append(bytes([ENDED_BY_ABORT]))
             self._saying = b""
@@ -263,6 +276,7 @@ class FakeAdapter:
             self.sent.append((data, eoi))
             heard = [a for a in self.listeners if a in self.instruments]
             if not heard:
+                self._writing = True
                 return
             for address in heard:
                 self.instruments[address].hear(data)
@@ -327,9 +341,12 @@ class FakeAdapter:
     ) -> Any:
         assert self.ready and timeout
         if endpoint == self.model.interrupt_in:
-            if not self._interrupts:
+            if self._interrupts:
+                return self._interrupts.popleft()
+            if self._aborted_write is None or timeout < WRITE_END_WAIT_MS:
                 raise timed_out()
-            return self._interrupts.popleft()
+            packet, self._aborted_write = self._aborted_write, None
+            return packet
         assert endpoint == BULK_IN
         if not self._bulk_in and self._pending is not None:
             assert size_or_buffer > self._pending[0]
@@ -371,7 +388,11 @@ class FakeAdapter:
     @property
     def unread(self) -> int:
         """Bulk-in replies and interrupt packets nobody took."""
-        return len(self._bulk_in) + len(self._interrupts)
+        return (
+            len(self._bulk_in)
+            + len(self._interrupts)
+            + (self._aborted_write is not None)
+        )
 
 
 class FakeBus:

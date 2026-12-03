@@ -134,7 +134,9 @@ To check on a real adapter, none of it tried:
   out; if it frees none, what came is the whole reply, its short packet
   having come as the timeout passed.  That an abort with nothing in
   progress does no harm;
-- a write's completion packet: that none is left over from an aborted
+- a write's completion packet: after an aborted write the firmware still
+  sends one, with the abort flag, and it is waited for
+  (WRITE_END_TIMEOUT_MS) and dropped; that none is left over from an aborted
   write, and that unread packets (a read's completion, a service request)
   do no harm;
 - the T1 delay (T1_NS), which the reference sets to 800 ns; IEEE 488.1's
@@ -202,8 +204,9 @@ CONTROL_TIMEOUT_MS = 100
 ABORT_REPLY_TIMEOUT_MS = 100
 # A firmware upload's requests, ms.
 UPLOAD_TIMEOUT_MS = 1000
-# A leftover interrupt packet is waited for this long, ms.
-DRAIN_TIMEOUT_MS = 10
+# The write-end packet the firmware sends after an aborted write is waited
+# for this long, ms.
+WRITE_END_TIMEOUT_MS = 100
 # Held with IFC asserted (IEEE 488.1 asks 100 us).
 INTERFACE_CLEAR_S = 0.001
 # The T1 delay the reference sets, and the register's step and range.
@@ -820,19 +823,31 @@ class _Link:
         except (AdapterError, usb.core.USBError) as error:
             logger.warning("recovery after a timeout failed: %s", error)
 
-    def _drain_interrupts(self) -> None:
+    def _write_ended(self, timeout_ms: int) -> None:
+        """Read interrupt packets until one says a write ended.  Raises
+        usb.core.USBTimeoutError if none does within the timeout."""
+        deadline = time.monotonic() + timeout_ms / MS_PER_S
+        done = False
+        while not done:
+            left_ms = math.ceil((deadline - time.monotonic()) * MS_PER_S)
+            if left_ms <= 0:
+                raise usb.core.USBTimeoutError("no write completion")
+            packet = self.device.read(self.model.interrupt_in, _INTERRUPT_SIZE, left_ms)
+            done = bool(len(packet) and packet[0] & _WRITE_COMPLETE)
+
+    def _take_write_end(self) -> None:
+        """After a write was aborted: take the write-end packet the
+        firmware still sends, which the next write would take for its
+        own.  Logged if none comes: the adapter may never have had the
+        write."""
         try:
-            while True:
-                self.device.read(
-                    self.model.interrupt_in, _INTERRUPT_SIZE, DRAIN_TIMEOUT_MS
-                )
+            self._write_ended(WRITE_END_TIMEOUT_MS)
         except usb.core.USBTimeoutError:
-            return
+            logger.warning("no write-end packet after an aborted write")
 
     def _put(self, data: bytes, flags: int, timeout_ms: int) -> None:
         """Bytes onto the bus; returns once the adapter says all are out.
         A timeout aborts the write and raises pyvisa's timeout."""
-        deadline = time.monotonic() + timeout_ms / MS_PER_S
         request = (
             bytes(
                 [_WRITE_BUS, 0, 0, flags | _WRITE_NO_ADDRESS | _WRITE_SLOW_FIRST_BYTE]
@@ -841,21 +856,15 @@ class _Link:
             + data
         )
         try:
+            deadline = time.monotonic() + timeout_ms / MS_PER_S
             self.device.write(self.model.bulk_out, request, timeout_ms)
-            done = False
-            while not done:
-                left_ms = math.ceil((deadline - time.monotonic()) * MS_PER_S)
-                if left_ms <= 0:
-                    raise usb.core.USBTimeoutError("no write completion")
-                packet = self.device.read(
-                    self.model.interrupt_in, _INTERRUPT_SIZE, left_ms
-                )
-                done = bool(len(packet) and packet[0] & _WRITE_COMPLETE)
+            left_ms = math.ceil((deadline - time.monotonic()) * MS_PER_S)
+            self._write_ended(left_ms)
         except usb.core.USBTimeoutError as error:
             logger.debug("write of %d bytes timed out; aborting", len(data))
             with self._recovering():
                 self.abort(flush=False)
-                self._drain_interrupts()
+                self._take_write_end()
             raise _timeout() from error
         status = bytes(
             self.device.ctrl_transfer(
