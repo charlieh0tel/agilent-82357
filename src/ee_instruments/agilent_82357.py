@@ -4,18 +4,18 @@ No kernel module and no linux-gpib library.  Agilent82357 opens resources
 as a pyvisa resource manager does, so a driver built on scpi.MessageInstrument
 takes it in the manager's place: `HP8560E(Agilent82357(), "GPIB0::11::INSTR")`.
 
-Tried on an 82357B with a Keithley 2015 at address 22, through
-keithley_2015: queries (about 100 a second), readings, the error queue, a
-serial poll, a refused command, a read with nothing to say (a timeout,
-then settle() and the next query answered), replies of 496 to 3200 bytes,
-one of exactly 512 (a whole packet of data, the flags in a packet of
-their own), and reads ended by a count of 511 and of 512 with the rest
-read after.  Tried on an 82357A with no instrument on the bus only: the
-firmware upload, the bring-up, register reads, and a write, a read, a
-serial poll and a device clear to an address nobody is at, each a timeout
-after which the adapter answers again; no byte has gone to or come from an
-instrument through an 82357A.  The rest is run only against a fake adapter
-(tests/fake_agilent_82357.py), made from the same reading of the sources.
+Tried on an 82357A and an 82357B, each with a Keithley 2015 at address
+22, through keithley_2015: queries (about 100 a second), readings, the
+error queue, a serial poll, a refused command, a read with nothing to say
+(a timeout, then settle() and the next query answered), replies of 48 to
+3200 bytes, among them ones that end on a whole packet (64 bytes on the
+A, 512 on the B, the flags then in a packet of their own), and reads
+ended by a count one short of a packet and of a whole packet, with the
+rest read after.  Each was opened many times over.  Not tried: more than
+one instrument on the bus, an instrument that requests service, and what
+"To check" below still lists.  The fake adapter
+(tests/fake_agilent_82357.py) is made from the same reading of the
+sources.
 
 Sources.  Agilent publishes no description of the adapter's USB protocol.
 Everything here about it is the protocol as the linux-gpib agilent_82357a
@@ -112,48 +112,29 @@ addresses, more than one adapter, telling a write to an address with no
 listener from a write that timed out.  The interrupt endpoint is read only
 for a write's completion.
 
-To check on a real adapter, none of it tried:
+Seen on both adapters: the USB IDs and endpoints, in both states; the
+upload (one for the 82357A, two for the 82357B, back on the bus within 2 s
+of each and taking commands at once); the bring-up, the interface clear
+and remote enable; addressing by command bytes under ATN, after which the
+adapter talks and listens; EOI ending a read, and a read ended by its
+count; a serial poll; a read that times out, and the next operation.
 
-- the USB IDs and endpoints of both models, in both states;
-- the upload: CPUCS at 0x7F92 for the 82357A; that the 82357B takes
-  exactly two; how long the adapter is off the bus (REENUMERATION_TIMEOUT_S);
-  whether it takes commands as soon as it is back; whether the request that
-  releases the CPU fails as the adapter leaves (a USB error from it is
-  logged and the adapter waited for all the same, as fxload lets a device
-  that has gone pass);
-- bring-up: the register writes of _SETUP_9914, _SETUP_REST and
-  idle(), the interface
-  clear and remote enable, the adapter's own address (21 here);
-- addressing: bus commands are sent as bytes under ATN and the adapter is
-  told not to address (flag 0x08 in a write, 0x02 in a read), as the
-  reference does.  The firmware watches command bytes written with flags
-  0x10 and 0x04 for its own talk and listen address, and sends data only
-  when it saw the first and reads only when it saw the second; that it
-  then talks and listens on the bus;
-- EOI: sent with the last byte of a write (flag 0x01); a read ended by it
-  (always: the firmware tests no flag for it); a read ended by an end
-  character; a read ended by its count;
-- a reply whose bytes and flags byte fill whole USB packets (a read of 63
-  bytes ended by its count): that a zero-length packet follows, as the
-  firmware's code has it;
-- a serial poll: that a read of one byte after serial poll enable hands
-  over the status byte, whether or not the instrument sends EOI with it,
-  and that the bus is as before after serial poll disable and untalk;
-- a read that times out: that the abort's reply is one bulk-in transfer
-  within ABORT_REPLY_TIMEOUT_MS, and that the next operation works;
+To check on a real adapter, not tried:
+
+- whether the request that releases the CPU fails as the adapter leaves
+  (a USB error from it is logged and the adapter waited for all the same,
+  as fxload lets a device that has gone pass);
+- a read ended by an end character;
+- a write that times out part-way with a listener there: after an aborted
+  write the firmware still sends a completion packet, with the abort flag,
+  which is waited for (WRITE_END_TIMEOUT_MS) and dropped;
 - a bulk-in transfer that ends only as it times out: pyusb hands over what
   arrived (usb/backend/libusb1.py) and raises nothing, and the firmware
   sends full packets before the read ends, so a reply that comes at or
   after the timeout is followed by an abort, as a timeout is.  If the
   abort frees a reply, the adapter was still reading and the read timed
-  out; if it frees none, what came is the whole reply, its short packet
-  having come as the timeout passed.  That an abort with nothing in
-  progress does no harm;
-- a write's completion packet: after an aborted write the firmware still
-  sends one, with the abort flag, and it is waited for
-  (WRITE_END_TIMEOUT_MS) and dropped; that none is left over from an aborted
-  write, and that unread packets (a read's completion, a service request)
-  do no harm;
+  out; if it frees none, what came is the whole reply;
+- unread interrupt packets (a service request): that they do no harm;
 - the T1 delay (T1_NS), which the reference sets to 800 ns; IEEE 488.1's
   is 2000 ns;
 - the Linux agilent_82357a module, if loaded, holds the adapter: it is
@@ -1258,7 +1239,7 @@ def _add_model(verb: argparse.ArgumentParser) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="An Agilent 82357A or 82357B USB/GPIB adapter, by pyusb."
-        "  Tried on an 82357B with one instrument; on an 82357A with none."
+        "  Tried on an 82357A and an 82357B, each with one instrument."
     )
     verbs = parser.add_subparsers(metavar="VERB", required=True)
     verb = verbs.add_parser("find", help="list the adapters and whether each is ready")
