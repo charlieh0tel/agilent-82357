@@ -2,8 +2,9 @@
 name = "agilent-82357"
 version = "0.1.0"
 description = "Agilent/Keysight 82357A and 82357B USB/GPIB adapters in user space: a pyvisa backend on pyusb"
-# MIT is the code's.  The firmware files in the package are Agilent's and
-# under no license of this project: their NOTICE is a license file.
+readme = "README.md"
+# MIT is the code's.  The firmware files in the package are not this
+# project's and under no license of it: their NOTICE is a license file.
 license = "MIT AND LicenseRef-Agilent-82357-firmware"
 license-files = ["LICENSE", "src/pyvisa_agilent82357/firmware/NOTICE"]
 # Floor is 3.11 for enum.StrEnum and importlib.resources.abc (adapter).
