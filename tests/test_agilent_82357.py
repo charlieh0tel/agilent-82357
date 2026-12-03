@@ -550,3 +550,20 @@ def test_main_query(
     assert "address 11: no answer to 'ID?;' in 0.05 s" in capsys.readouterr().err
     assert main(["query", "31", "*IDN?"]) == 1
     assert "primary address 31" in capsys.readouterr().err
+
+
+def test_write_raw_sends_bytes_as_they_are_with_no_termination() -> None:
+    adapter, instrument, resource = opened()
+    resource.write_termination = "\n"
+    block = b"#A\x00\x02\x0a\x0d"
+    assert resource.write_raw(block) == len(block)
+    assert adapter.sent == [(block, True)]
+    assert instrument.heard == [block]
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_the_firmware_in_third_party_parses_and_fits_its_model(model: Model) -> None:
+    directory = Path(__file__).parent.parent / "third_party" / "keysight"
+    records = parse_intel_hex(firmware_path(model, directory).read_text("ascii"))
+    assert records
+    assert sum(len(record.data) for record in records) > 1000

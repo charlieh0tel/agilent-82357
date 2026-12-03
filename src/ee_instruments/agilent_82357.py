@@ -894,13 +894,16 @@ class GpibResource:
         )
 
     def write(self, message: str) -> int:
+        return self.write_raw((message + self.write_termination).encode(self.encoding))
+
+    def write_raw(self, message: bytes) -> int:
+        """Send the bytes as they are, the last with EOI."""
         link, timeout_ms = self._open()
-        data = (message + self.write_termination).encode(self.encoding)
-        if not data:
+        if not message:
             return 0
         self._listen(link, timeout_ms)
-        link.send(data, timeout_ms)
-        return len(data)
+        link.send(message, timeout_ms)
+        return len(message)
 
     def read(self) -> str:
         link, timeout_ms = self._open()
