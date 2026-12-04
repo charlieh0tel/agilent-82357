@@ -12,10 +12,8 @@ The docstrings are the reference: `highlevel.py` for the backend
 ## Install
 
 ```sh
-pip install agilent-82357
+pip install git+https://github.com/charlieh0tel/agilent-82357
 ```
-
-Not yet on PyPI: until it is, `pip install .` from a checkout.
 
 Python 3.11 or later, and libusb 1.0 (Debian: `libusb-1.0-0`).
 
