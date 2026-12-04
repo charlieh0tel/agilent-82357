@@ -453,6 +453,21 @@ def test_upload_when_the_adapter_leaves_before_it_answers(firmware: Path) -> Non
     assert (found.state, found.device) == (State.READY, bus.adapter)
 
 
+def test_an_upload_that_fails_gives_up_the_device(
+    firmware: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bus = FakeBus(MODEL_A, ready=False)
+    bare = bus.adapter
+
+    def pipe_error(*args: Any) -> int:
+        raise usb.core.USBError("Pipe error")
+
+    monkeypatch.setattr(bare, "ctrl_transfer", pipe_error)
+    with pytest.raises(usb.core.USBError, match="Pipe error"):
+        one_ready(bus=bus)
+    assert bus.released == [bare]
+
+
 def test_upload_82357b_takes_two(firmware: Path) -> None:
     bus = FakeBus(MODEL_B, ready=False)
     found = one_ready(bus=bus)
