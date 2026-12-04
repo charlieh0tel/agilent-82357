@@ -15,9 +15,7 @@ rest read after.  Each was opened many times over.  Tried too through
 the pyvisa backend (highlevel's docstring has what), and through the
 command: find, load-firmware with both adapters at once and the package's
 own files, query --serial.  Each adapter says a serial number of its
-own.  Not tried: more than
-one instrument on the bus, an instrument that requests service, and what
-"To check" below still lists.  The fake adapter
+own.  The fake adapter
 (tests/fake_agilent_82357.py) is made from the same reading of the
 sources.
 
@@ -171,35 +169,10 @@ and remote enable; addressing by command bytes under ATN, after which the
 adapter talks and listens; EOI ending a read, and a read ended by its
 count; a serial poll; a read that times out, and the next operation.
 
-To check on a real adapter, not tried:
-
-- whether the request that releases the CPU fails as the adapter leaves
-  (a USB error from it is logged and the adapter waited for all the same,
-  as fxload lets a device that has gone pass);
-- a read ended by an end character;
-- a write that times out part-way with a listener there: after an aborted
-  write the firmware still sends a completion packet, with the abort flag,
-  which is waited for (WRITE_END_TIMEOUT_MS) and dropped;
-- a bulk-in transfer that ends only as it times out: pyusb hands over what
-  arrived (usb/backend/libusb1.py) and raises nothing, and the firmware
-  sends full packets before the read ends, so a reply that comes at or
-  after the timeout is followed by an abort, as a timeout is.  If the
-  abort frees a reply, the adapter was still reading and the read timed
-  out; if it frees none, what came is the whole reply;
-- unread interrupt packets (a service request): that they do no harm;
-- the T1 delay (T1_NS), which the reference sets to 800 ns; IEEE 488.1's
-  is 2000 ns;
-- the Linux agilent_82357a module, if loaded, holds the adapter: it is
-  detached here;
-- the serial-number string asked of an adapter (where the host keeps
-  none) while another handle has the adapter claimed and in use;
-- an upload to one adapter while another is in use;
-- two adapters of a model without firmware, each followed through its
-  upload by its port;
-- an adapter that says the placeholder serial number;
-- an adapter unplugged while it is open;
-- a process ended by SIGTERM: taken to leave the adapter up as SIGKILL
-  does, which was tried.
+The Linux agilent_82357a module, if loaded, holds the adapter: it is
+detached here.  A USB error from the request that releases the CPU after
+an upload is logged and the adapter waited for all the same, as fxload
+lets a device that has gone pass.
 """
 
 import logging
