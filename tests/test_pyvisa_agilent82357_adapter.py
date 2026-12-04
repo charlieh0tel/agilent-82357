@@ -1,6 +1,7 @@
 """The adapters' USB side and protocol (pyvisa_agilent82357.adapter), on the
 fake adapter: the link by itself, and through the backend's resources."""
 
+import errno
 import logging
 import time
 from collections.abc import Callable, Iterator
@@ -307,6 +308,56 @@ def test_the_device_is_asked_where_the_host_keeps_no_serial_of_its(
     device = PluggedIn()
     assert adapter_module.LibusbBus().serial(device) == "ASKED"
     assert device.asked == 1
+
+
+class Configurable:
+    """A pyusb device as LibusbBus.claim() uses it: `configuration` is
+    what asking for its configuration raises, if anything; set counts the
+    times it is configured."""
+
+    def __init__(self, configuration: usb.core.USBError | None) -> None:
+        self.configuration = configuration
+        self.set = 0
+
+    def is_kernel_driver_active(self, interface: int) -> bool:
+        raise NotImplementedError
+
+    def get_active_configuration(self) -> None:
+        if self.configuration is not None:
+            raise self.configuration
+
+    def set_configuration(self) -> None:
+        self.set += 1
+
+
+def test_an_unconfigured_adapter_is_configured() -> None:
+    # pyusb's own error, with no errno.
+    device = Configurable(usb.core.USBError("Configuration not set"))
+    adapter_module.LibusbBus().claim(device)
+    assert device.set == 1
+
+
+def test_a_configured_adapter_is_not_configured_again() -> None:
+    device = Configurable(None)
+    adapter_module.LibusbBus().claim(device)
+    assert device.set == 0
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        usb.core.USBTimeoutError("Operation timed out", errno=errno.ETIMEDOUT),
+        usb.core.USBError("Pipe error", errno=errno.EPIPE),
+    ],
+)
+def test_a_failed_configuration_request_is_raised_not_taken_as_none(
+    error: usb.core.USBError,
+) -> None:
+    device = Configurable(error)
+    with pytest.raises(usb.core.USBError) as raised:
+        adapter_module.LibusbBus().claim(device)
+    assert raised.value is error
+    assert device.set == 0
 
 
 def test_a_device_whose_ports_are_not_known_is_asked(sysfs: Path) -> None:
