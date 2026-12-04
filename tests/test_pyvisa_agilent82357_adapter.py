@@ -939,6 +939,8 @@ def test_an_abort_that_fails_does_not_hide_the_timeout(
     with pytest.raises(pyvisa.errors.VisaIOError) as raised:
         resource.write("to nobody listening")
     assert raised.value.error_code == StatusCode.error_timeout
+    # The read the abort did not end is still in progress.
+    assert adapter.refused
 
 
 @pytest.mark.parametrize(
