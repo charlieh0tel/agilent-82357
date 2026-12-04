@@ -46,7 +46,6 @@ from pyvisa_agilent82357 import highlevel
 from pyvisa_agilent82357.adapter import (
     DEFAULT_ADDRESS,
     ENDED_BY_EOI,
-    FIRMWARE_VARIABLE,
     MODEL_A,
     MODEL_B,
     MODELS,
@@ -167,17 +166,22 @@ def read_message(link: Link) -> bytes:
     return data
 
 
-def one_ready(firmware: Path | None, *, bus: FakeBus) -> FoundAdapter:
+def one_ready(*, bus: FakeBus) -> FoundAdapter:
     """The bus's one adapter, with firmware."""
-    (found,) = ready_adapters(firmware=firmware, bus=bus)
+    (found,) = ready_adapters(bus=bus)
     return found
 
 
 @pytest.fixture
-def firmware(tmp_path: Path) -> Path:
-    path = tmp_path / "firmware.hex"
-    path.write_text(FIRMWARE)
-    return path
+def firmware(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A directory standing for the package's own, of FIRMWARE for each
+    model."""
+    directory = tmp_path / "firmware"
+    directory.mkdir()
+    for model in MODELS:
+        (directory / model.firmware_name).write_text(FIRMWARE)
+    monkeypatch.setattr(adapter_module, "_bundled_firmware", lambda: directory)
+    return directory
 
 
 def test_parse_intel_hex() -> None:
@@ -334,7 +338,7 @@ def test_ready_adapters_uploads_to_each_without_firmware(
     if not ports_known:
         for port in bus.ports:
             port.port_numbers = port.adapter.port_numbers = None
-    found = ready_adapters(firmware=firmware, bus=bus)
+    found = ready_adapters(bus=bus)
     assert [(a.model, a.state, a.serial) for a in found] == [
         (MODEL_B, State.READY, "MY2"),
         (MODEL_A, State.READY, "MY3"),
@@ -353,16 +357,9 @@ def test_find_adapters_skips_other_products() -> None:
     assert find_adapters(bus=bus) == []
 
 
-def test_firmware_path(
-    tmp_path: Path, firmware: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_firmware_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     named = tmp_path / MODEL_B.firmware_name
     named.write_text(FIRMWARE)
-    assert firmware_path(MODEL_B, firmware=firmware) == firmware
-    assert firmware_path(MODEL_B, firmware=tmp_path) == named
-    monkeypatch.setenv(FIRMWARE_VARIABLE, str(tmp_path))
-    assert firmware_path(MODEL_B) == named
-    monkeypatch.delenv(FIRMWARE_VARIABLE)
     bundled = firmware_path(MODEL_B)
     assert bundled.name == MODEL_B.firmware_name
     assert bundled == BUNDLED / MODEL_B.firmware_name
@@ -372,19 +369,18 @@ def test_firmware_path(
 
 
 def test_firmware_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(FIRMWARE_VARIABLE, raising=False)
     monkeypatch.setattr(adapter_module, "_BUNDLED_FIRMWARE", "absent")
     monkeypatch.setattr(adapter_module, "FIRMWARE_DIRS", (tmp_path,))
     bus = FakeBus(MODEL_A, ready=False)
     with pytest.raises(FirmwareNotFound, match="82357a_fw.hex in https://github.com"):
-        one_ready(None, bus=bus)
+        one_ready(bus=bus)
     assert bus.adapter.cpucs == []
 
 
 def test_upload_82357a(firmware: Path) -> None:
     bus = FakeBus(MODEL_A, ready=False)
     bare = bus.adapter
-    found = one_ready(firmware, bus=bus)
+    found = one_ready(bus=bus)
     assert bare.cpucs == [1, 0]
     assert bare.ram == [(r.address, r.data) for r in RECORDS]
     assert bus.released == [bare]
@@ -396,14 +392,14 @@ def test_upload_when_the_adapter_leaves_before_it_answers(firmware: Path) -> Non
     bus = FakeBus(MODEL_A, ready=False)
     bare = bus.adapter
     bare.gone_at_release = True
-    found = one_ready(firmware, bus=bus)
+    found = one_ready(bus=bus)
     assert bare.cpucs == [1, 0]
     assert (found.state, found.device) == (State.READY, bus.adapter)
 
 
 def test_upload_82357b_takes_two(firmware: Path) -> None:
     bus = FakeBus(MODEL_B, ready=False)
-    found = one_ready(firmware, bus=bus)
+    found = one_ready(bus=bus)
     first, second, ready = bus.history
     assert first.ram == second.ram == [(r.address, r.data) for r in RECORDS]
     assert first.cpucs == second.cpucs == [1, 0]
@@ -413,7 +409,7 @@ def test_upload_82357b_takes_two(firmware: Path) -> None:
 
 def test_upload_not_needed() -> None:
     bus = FakeBus(MODEL_B)
-    assert one_ready(None, bus=bus).device is bus.adapter
+    assert one_ready(bus=bus).device is bus.adapter
     assert bus.uploads == 0
 
 
@@ -422,21 +418,20 @@ def test_upload_never_comes_back(
 ) -> None:
     monkeypatch.setattr(adapter_module, "REENUMERATION_TIMEOUT_S", 0.01)
     with pytest.raises(AdapterError, match="not back on the bus"):
-        one_ready(firmware, bus=FakeBus(MODEL_A, ready=False, returns=False))
+        one_ready(bus=FakeBus(MODEL_A, ready=False, returns=False))
 
 
 def test_upload_leaves_it_bare(firmware: Path) -> None:
     bus = FakeBus(MODEL_B, ready=False, uploads_needed=3)
     with pytest.raises(AdapterError, match="no firmware.*after 2 uploads"):
-        one_ready(firmware, bus=bus)
+        one_ready(bus=bus)
 
 
-def test_upload_refuses_external_memory(tmp_path: Path) -> None:
-    path = tmp_path / "big.hex"
-    path.write_text(":011B4000AAFA\n:00000001FF\n")
+def test_upload_refuses_external_memory(firmware: Path) -> None:
+    (firmware / MODEL_A.firmware_name).write_text(":011B4000AAFA\n:00000001FF\n")
     bus = FakeBus(MODEL_A, ready=False)
     with pytest.raises(ValueError, match="beyond the 82357A's RAM"):
-        one_ready(path, bus=bus)
+        one_ready(bus=bus)
     assert bus.adapter.cpucs == []
 
 
@@ -445,7 +440,7 @@ def test_an_upload_waits_for_its_own_adapter(firmware: Path) -> None:
     other = FakeAdapter(MODEL_B, ready=True, address=99)
     alone = bus.devices
     bus.devices = lambda: [other, *alone()]  # type: ignore[method-assign]
-    found = ready_adapters(firmware=firmware, bus=bus)
+    found = ready_adapters(bus=bus)
     assert [(a.model, a.state, a.device) for a in found] == [
         (MODEL_B, State.READY, other),
         (MODEL_A, State.READY, bus.adapter),
@@ -966,8 +961,7 @@ def test_adapter_error_code() -> None:
 def test_the_firmware_the_package_comes_with_parses_and_fits_its_model(
     model: Model, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv(FIRMWARE_VARIABLE, raising=False)
     # Raises for a record beyond the model's RAM.
-    records = adapter_module.firmware_records(model, firmware=None)
+    records = adapter_module.firmware_records(model)
     assert sum(len(record.data) for record in records) > 1000
     assert max(r.address + len(r.data) for r in records) <= model.ram_end

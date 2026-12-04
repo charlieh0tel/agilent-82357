@@ -44,9 +44,8 @@ Firmware.  The adapter has none until it is uploaded, at every power-up.
 The files are linux-gpib's, from the firmware repository above:
 `82357a_fw.hex` (82357A) and `measat_releaseX1.8.hex` (82357B), Intel HEX.
 Copies are package data, in firmware/ beside this module (its NOTICE has
-their source and checksums), and are what is uploaded unless a file or
-its directory is given or named by AGILENT_82357_FIRMWARE
-(firmware_path()).  Both images
+their source and checksums), and are what is uploaded; only where they
+are missing are FIRMWARE_DIRS looked in (firmware_path()).  Both images
 end below their model's RAM, and their code addresses the CPUCS given
 here: 0x7Fxx registers in the 82357A's, 0xE6xx in the 82357B's.  The
 upload is the EZ-USB download to
@@ -196,7 +195,6 @@ To check on a real adapter, not tried:
 
 import logging
 import math
-import os
 import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -224,9 +222,6 @@ VENDOR_ID = 0x0957
 BULK_IN = 0x82
 # The adapter's one interface.
 INTERFACE = 0
-# Names the firmware file when no path is given: a file, or a directory
-# holding the files under linux-gpib's names.
-FIRMWARE_VARIABLE = "AGILENT_82357_FIRMWARE"
 # The package's directory of the files it comes with.
 _BUNDLED_FIRMWARE = "firmware"
 # Where linux-gpib's udev rules look for the files; looked in last.
@@ -742,31 +737,23 @@ def _bundled_firmware() -> Traversable:
     return files(__package__) / _BUNDLED_FIRMWARE
 
 
-def firmware_path(model: Model, *, firmware: Path | None = None) -> Traversable:
-    """The model's firmware file: `firmware`, else what FIRMWARE_VARIABLE
-    names, else the one the package comes with, else the first in
-    FIRMWARE_DIRS.  A directory stands for the file of linux-gpib's name
-    in it.  Raises FirmwareNotFound."""
-    places: list[Traversable]
-    if firmware is not None:
-        places = [firmware]
-    elif variable := os.environ.get(FIRMWARE_VARIABLE):
-        places = [Path(variable)]
-    else:
-        places = [_bundled_firmware(), *FIRMWARE_DIRS]
-    candidates = [p / model.firmware_name if p.is_dir() else p for p in places]
+def firmware_path(model: Model) -> Traversable:
+    """The model's firmware file, of linux-gpib's name: the one the package
+    comes with, else the first in FIRMWARE_DIRS.  Raises FirmwareNotFound."""
+    places: list[Traversable] = [_bundled_firmware(), *FIRMWARE_DIRS]
+    candidates = [place / model.firmware_name for place in places]
     for candidate in candidates:
         if candidate.is_file():
             return candidate
     raise FirmwareNotFound(
         f"no {model.name} firmware at {', '.join(str(c) for c in candidates)}."
         f"  linux-gpib distributes it as {model.firmware_name} in"
-        f" {FIRMWARE_SOURCE}; give its path or set {FIRMWARE_VARIABLE}"
+        f" {FIRMWARE_SOURCE}"
     )
 
 
-def firmware_records(model: Model, *, firmware: Path | None) -> list[HexRecord]:
-    path = firmware_path(model, firmware=firmware)
+def firmware_records(model: Model) -> list[HexRecord]:
+    path = firmware_path(model)
     try:
         records = parse_intel_hex(path.read_text(encoding="ascii"))
     except ValueError as error:
@@ -828,9 +815,7 @@ def _reenumerated(
         time.sleep(REENUMERATION_POLL_S)
 
 
-def _with_firmware(
-    bus: UsbBus, found: FoundAdapter, firmware: Path | None
-) -> FoundAdapter:
+def _with_firmware(bus: UsbBus, found: FoundAdapter) -> FoundAdapter:
     """The adapter with its firmware: uploaded if it has none, as many
     times as the model takes, each upload waited for until the adapter is
     back on the bus.  Raises AdapterError if it does not come back or
@@ -838,7 +823,7 @@ def _with_firmware(
     if found.state is State.READY:
         return found
     model = found.model
-    records = firmware_records(model, firmware=firmware)
+    records = firmware_records(model)
     for _ in range(model.uploads):
         logger.info("%s: uploading firmware", found)
         before = _addresses(bus)
@@ -850,14 +835,12 @@ def _with_firmware(
     raise AdapterError(f"{found} after {model.uploads} uploads")
 
 
-def ready_adapters(
-    *, firmware: Path | None = None, bus: UsbBus | None = None
-) -> list[FoundAdapter]:
+def ready_adapters(*, bus: UsbBus | None = None) -> list[FoundAdapter]:
     """Every adapter on the bus, each with its firmware and so its serial
     number: uploaded, one adapter at a time, to each that has none.  The
     file is firmware_path()'s.  Raises as an upload does."""
     bus = bus or LibusbBus()
-    return [_with_firmware(bus, found, firmware) for found in find_adapters(bus=bus)]
+    return [_with_firmware(bus, found) for found in find_adapters(bus=bus)]
 
 
 def _timeout() -> pyvisa.errors.VisaIOError:
