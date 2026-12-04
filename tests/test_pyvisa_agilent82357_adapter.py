@@ -47,6 +47,8 @@ from pyvisa_agilent82357 import highlevel
 from pyvisa_agilent82357.adapter import (
     BULK_IN,
     DEFAULT_ADDRESS,
+    ENDED_BY_ABORT,
+    ENDED_BY_COUNT,
     ENDED_BY_EOI,
     FULL_SPEED_PACKET,
     MODEL_A,
@@ -707,6 +709,26 @@ def test_a_read_with_the_adapter_not_addressed_says_so() -> None:
     instrument.output.append(b"+1\n")
     link_of(resource).address = DEFAULT_ADDRESS + 1
     with pytest.raises(AdapterError, match="0x80 .the adapter is not addressed"):
+        resource.read()
+    assert adapter.unread == 0
+
+
+@pytest.mark.parametrize("ending", [ENDED_BY_EOI, ENDED_BY_COUNT])
+def test_a_read_aborted_is_an_error_whatever_else_ended_it(
+    ending: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter, instrument, resource = opened()
+    instrument.output.append(b"+1\n")
+    read = adapter.read
+
+    def aborted(endpoint: int, size: int, timeout: int | None = None) -> Any:
+        reply = read(endpoint, size, timeout)
+        if size < REPLY_BLOCK:
+            return reply
+        return reply[:-1] + bytes([ENDED_BY_ABORT | ending])
+
+    monkeypatch.setattr(adapter, "read", aborted)
+    with pytest.raises(AdapterError, match="aborted"):
         resource.read()
     assert adapter.unread == 0
 
