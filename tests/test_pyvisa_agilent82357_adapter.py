@@ -193,7 +193,6 @@ def firmware(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_parse_intel_hex() -> None:
     assert parse_intel_hex(FIRMWARE) == RECORDS
     assert parse_intel_hex("\r\n".join(FIRMWARE.split()) + "\r\n\r\n") == RECORDS
-    assert parse_intel_hex(":00000001FF") == []
 
 
 @pytest.mark.parametrize(
@@ -207,6 +206,7 @@ def test_parse_intel_hex() -> None:
         (":020000040800F2\n:00000001FF\n", "line 1: record type 4 not supported"),
         (":00000001FF\n:03000000020B2FC1\n", "line 2: after the end record"),
         (":03000000020B2FC1\n", "no end record"),
+        (":00000001FF\n", "no data records"),
     ],
 )
 def test_parse_intel_hex_refuses(text: str, message: str) -> None:
