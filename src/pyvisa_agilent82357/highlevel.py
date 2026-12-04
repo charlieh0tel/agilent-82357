@@ -785,6 +785,10 @@ class Agilent82357Library(VisaLibraryBase):
         self._managers.add(handle)
         return handle, self.handle_return_value(handle, StatusCode.success)
 
+    def _check_manager(self, session: VISARMSession) -> None:
+        if session not in self._managers:
+            self._fail(session, StatusCode.error_invalid_object, "no such manager")
+
     def open(
         self,
         session: VISARMSession,
@@ -794,8 +798,7 @@ class Agilent82357Library(VisaLibraryBase):
     ) -> tuple[VISASession, StatusCode]:
         """A session on the resource; the board's first brings the adapter
         up.  `open_timeout` is not used."""
-        if session not in self._managers:
-            self._fail(session, StatusCode.error_invalid_object, "no such manager")
+        self._check_manager(session)
         try:
             parsed = rname.parse_resource_name(resource_name)
         except rname.InvalidResourceName as error:
@@ -896,6 +899,7 @@ class Agilent82357Library(VisaLibraryBase):
         """`GPIB<n>::INTFC` of each board that matches `query`, a VISA
         resource expression.  No instrument is listed.  Firmware is
         uploaded to any adapter that has none."""
+        self._check_manager(session)
         return rname.filter(
             (f"GPIB{board}::INTFC" for board in sorted(self._adapters()[0])), query
         )

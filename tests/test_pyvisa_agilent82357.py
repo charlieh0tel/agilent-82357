@@ -811,6 +811,7 @@ def test_a_closed_resource_and_a_closed_manager(usb: FakeBus) -> None:
     with manager() as rm:
         instrument = rm.open_resource(RESOURCE)
         other = rm.open_resource("GPIB0::9::INSTR")
+        manager_session = rm.session
         assert isinstance(instrument, GPIBInstrument)
         session = instrument.session
         instrument.close()
@@ -828,7 +829,10 @@ def test_a_closed_resource_and_a_closed_manager(usb: FakeBus) -> None:
     with pytest.raises(InvalidSession):
         other.session  # noqa: B018
     with pytest.raises(VisaIOError) as raised:
-        rm.visalib.open(session, RESOURCE)
+        rm.visalib.open(manager_session, RESOURCE)
+    assert status_of(raised) == StatusCode.error_invalid_object
+    with pytest.raises(VisaIOError) as raised:
+        rm.visalib.list_resources(manager_session)
     assert status_of(raised) == StatusCode.error_invalid_object
 
 
