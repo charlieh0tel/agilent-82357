@@ -1,49 +1,68 @@
 #!/bin/sh
 # Refuse a commit that credits an AI assistant: this repository's commits
-# carry no such trailer or footer, and no such author or committer
-# (AGENTS.md).
+# carry no such trailer, footer or line, and no such author or committer
+# (AGENTS.md).  Anything that cannot be checked is refused too.
 #
 # As the hook, Git passes the message file as $1; the commit's author
 # and committer come from `git var`.  `--messages FILE` checks a file
 # of messages, as every commit's of a history, and `--identities FILE`
 # a file of authors and committers, one `Name <address>` a line as
-# `git var` gives them.  Nothing in this repository runs either yet:
-# CI has no job for them and they have no test.
+# `git var` gives them.  tests/test_commit_msg_hook.py runs all three.
 #
 # In a message, lines starting with # are the editor's comments, not
-# the message.  A trailer line, an address, or the footer, rather than
-# any mention of them, so a message may describe this check.
-MESSAGE_PATTERN='^[[:space:]]*(co-authored-by|claude-session):|@anthropic\.com|claude\.ai/code|generated with \[?claude'
+# the message.
+readonly MESSAGE_PATTERN='^[[:space:]]*co-authored-by:|(^|[^[:alnum:]])(claude|anthropic)([^[:alnum:]]|$)'
 # A bot's identity, not a person's: an address at anthropic.com or a
 # subdomain of it; a name that is Claude alone, Claude and a product
 # word (Claude Code, Claude Bot) or claude[bot]; a name naming
 # Anthropic.  A person named Claude passes.
-IDENTITY_PATTERN='<[^>]*@([^>@]*\.)?anthropic\.com>|^[[:space:]]*claude([[:space:]]+(code|bot|assistant|agent|ai)([[:space:]][^<]*)?|\[bot\])?[[:space:]]*<|^[^<]*anthropic[^<]*<'
+readonly IDENTITY_PATTERN='<[^>]*@([^>@]*\.)?anthropic\.com>|^[[:space:]]*claude([[:space:]]+(code|bot|assistant|agent|ai)([[:space:]][^<]*)?|\[bot\])?[[:space:]]*<|^[^<]*anthropic[^<]*<'
+
+refuse() {
+  echo "commit refused: $1 (AGENTS.md)" >&2
+  exit 1
+}
+
+# Refuses if the text matches the pattern, or if grep fails.
+check() {
+  printf '%s\n' "$1" | grep -qiE "$2"
+  case $? in
+    0) refuse "$3" ;;
+    1) ;;
+    *) refuse "the check failed" ;;
+  esac
+}
 
 check_message() {
-    if grep -v '^#' "$1" | grep -qiE "$MESSAGE_PATTERN"; then
-        echo "commit refused: the message credits an AI assistant, which this repository's commits never do (AGENTS.md)" >&2
-        exit 1
-    fi
+  [ -r "$1" ] || refuse "cannot read the message file $1"
+  # grep says 1 when every line is a comment.
+  message=$(grep -v '^#' -- "$1")
+  [ $? -le 1 ] || refuse "cannot read the message file $1"
+  check "${message}" "${MESSAGE_PATTERN}" \
+    "the message credits or names an AI assistant"
 }
 
 check_identities() {
-    if printf '%s\n' "$1" | grep -qiE "$IDENTITY_PATTERN"; then
-        echo "commit refused: its author or committer is an AI assistant, which this repository's commits never are (AGENTS.md)" >&2
-        exit 1
-    fi
+  check "$1" "${IDENTITY_PATTERN}" "its author or committer is an AI assistant"
 }
 
-case "$1" in
---messages)
-    check_message "$2"
-    ;;
---identities)
-    check_identities "$(cat "$2")"
-    ;;
-*)
-    check_message "$1"
-    identities=$(git var GIT_AUTHOR_IDENT && git var GIT_COMMITTER_IDENT) || exit 1
-    check_identities "$identities"
-    ;;
-esac
+main() {
+  case "$1" in
+    --messages)
+      check_message "$2"
+      ;;
+    --identities)
+      [ -r "$2" ] || refuse "cannot read the identities file $2"
+      identities=$(cat -- "$2") || refuse "cannot read the identities file $2"
+      check_identities "${identities}"
+      ;;
+    *)
+      check_message "$1"
+      identities=$(git var GIT_AUTHOR_IDENT && git var GIT_COMMITTER_IDENT) \
+        || refuse "cannot read the author and committer"
+      check_identities "${identities}"
+      ;;
+  esac
+}
+
+main "$@"
