@@ -1226,7 +1226,8 @@ class Link:
         """Up to `count` bytes from the addressed talker, until EOI or
         `end_character`, and what ended them (ENDED_BY_*).  A timeout
         aborts the read, drops what it had and raises pyvisa's timeout.
-        Raises AdapterError if the adapter was not addressed to listen."""
+        Raises AdapterError if the adapter was not addressed to listen, or
+        the read was aborted."""
         deadline.raise_if_passed()
         flags = _READ_NO_ADDRESS
         if end_character is not None:
@@ -1262,7 +1263,9 @@ class Link:
         self.auxiliary(_TAKE_CONTROL)
         if not reply:
             raise AdapterError("a bus read answered nothing")
-        if reply[-1] & (ADDRESSING_UNFINISHED | NOT_ADDRESSED):
+        # Aborted, by an abort request or a USB suspend, the read may have
+        # ended anywhere, whatever else the flags say.
+        if reply[-1] & (ENDED_BY_ABORT | ADDRESSING_UNFINISHED | NOT_ADDRESSED):
             raise AdapterError(f"a bus read ended with {describe_ending(reply[-1])}")
         return reply[:-1], reply[-1]
 
