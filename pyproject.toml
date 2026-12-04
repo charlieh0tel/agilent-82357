@@ -10,9 +10,30 @@ license-files = ["LICENSE", "src/pyvisa_agilent82357/firmware/NOTICE"]
 # Floor is 3.11 for enum.StrEnum and importlib.resources.abc (adapter).
 requires-python = ">=3.11"
 dependencies = [
-    "pyvisa",
+    # pyvisa before 1.16 overflows on a group execute trigger to an
+    # instrument with no secondary address.
+    "pyvisa>=1.16.0",
     "pyusb>=1.3.1",
 ]
+authors = [{ name = "Christopher Hoover" }]
+keywords = ["gpib", "pyvisa", "usb", "agilent", "keysight", "82357a", "82357b"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Interface Engine/Protocol Translator",
+    "Topic :: System :: Hardware :: Hardware Drivers",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/charlieh0tel/agilent-82357"
+Issues = "https://github.com/charlieh0tel/agilent-82357/issues"
 
 [project.scripts]
 agilent_82357 = "pyvisa_agilent82357.cli:main"
