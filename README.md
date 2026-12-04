@@ -12,7 +12,7 @@ The docstrings are the reference: `highlevel.py` for the backend
 ## Install
 
 ```sh
-pip install git+https://github.com/charlieh0tel/agilent-82357
+pip install agilent-82357
 ```
 
 Python 3.11 or later, and libusb 1.0 (Debian: `libusb-1.0-0`).
