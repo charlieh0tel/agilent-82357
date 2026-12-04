@@ -895,6 +895,12 @@ class Deadline:
     def passed(self) -> bool:
         return time.monotonic() >= self.at
 
+    def raise_if_passed(self) -> None:
+        """Before a step: raise pyvisa's timeout if the deadline has passed,
+        so the step sends nothing."""
+        if self.passed():
+            raise _timeout()
+
     def left_ms(self) -> int:
         """What is left, as a USB transfer takes a timeout: whole ms,
         rounded up, and at least 1, since 0 to libusb is none."""
@@ -1105,6 +1111,7 @@ class Link:
 
     def command(self, codes: bytes, *, deadline: Deadline) -> None:
         """Bus commands, with ATN."""
+        deadline.raise_if_passed()
         self.auxiliary(_TAKE_CONTROL)
         for _ in range(ATN_POLLS):
             if self.read_register(_ADDRESS_STATUS) & _ATN:
@@ -1158,6 +1165,7 @@ class Link:
     def send(self, data: bytes, *, deadline: Deadline, eoi: bool = True) -> None:
         """Data to the addressed listeners, EOI with the last byte unless
         `eoi` is false."""
+        deadline.raise_if_passed()
         self.auxiliary(_STANDBY)
         self._put(data, _WRITE_EOI if eoi else 0, deadline)
 
@@ -1168,6 +1176,7 @@ class Link:
         `end_character`, and what ended them (ENDED_BY_*).  A timeout
         aborts the read, drops what it had and raises pyvisa's timeout.
         Raises AdapterError if the adapter was not addressed to listen."""
+        deadline.raise_if_passed()
         flags = _READ_NO_ADDRESS
         if end_character is not None:
             flags |= _READ_UNTIL_CHARACTER
