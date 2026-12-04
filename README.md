@@ -25,6 +25,11 @@ Not yet on PyPI: until it is, `uv sync` in a checkout, or
 Python 3.11 or later.  pyusb needs a libusb 1.0 library (Debian:
 `libusb-1.0-0`).
 
+Tested on Linux only.  Windows should work with small changes,
+untested: it needs WinUSB bound (e.g. with Zadig) to both of the
+adapter's USB IDs, before and after firmware, and libusb-1.0 where pyusb
+finds it.
+
 ### udev rule (Linux)
 
 USB IDs, vendor `0957`: an 82357A is `0007` without firmware and `0107`
