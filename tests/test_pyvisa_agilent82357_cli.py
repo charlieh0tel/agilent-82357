@@ -6,7 +6,6 @@ from pathlib import Path
 from weakref import WeakValueDictionary
 
 import pytest
-from fake_agilent_82357 import FIRST_ADDRESS, FIRST_SERIAL, FakeBus, FakeInstrument
 from pyvisa.highlevel import VisaLibraryBase, get_wrapper_class
 
 from pyvisa_agilent82357 import WRAPPER_CLASS, highlevel
@@ -18,6 +17,12 @@ from pyvisa_agilent82357.adapter import (
 )
 from pyvisa_agilent82357.cli import main
 from pyvisa_agilent82357.highlevel import BACKEND, BOARDS_VARIABLE
+from pyvisa_agilent82357.testing import (
+    FIRST_ADDRESS,
+    FIRST_SERIAL,
+    FakeBus,
+    FakeInstrument,
+)
 
 # The instrument's primary address.
 ADDRESS = 11

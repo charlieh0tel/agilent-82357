@@ -15,9 +15,8 @@ rest read after.  Each was opened many times over.  Tried too through
 the pyvisa backend (highlevel's docstring has what), and through the
 command: find, load-firmware with both adapters at once and the package's
 own files, query --serial.  Each adapter says a serial number of its
-own.  The fake adapter
-(tests/fake_agilent_82357.py) is made from the same reading of the
-sources.
+own.  The fake adapter (pyvisa_agilent82357.testing) is made from the
+same reading of the sources.
 
 Sources.  Agilent publishes no description of the adapter's USB protocol.
 Everything here about it is the protocol as the linux-gpib agilent_82357a

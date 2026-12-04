@@ -11,27 +11,6 @@ from weakref import WeakValueDictionary
 
 import pytest
 import pyvisa
-from fake_agilent_82357 import (
-    AUXILIARY,
-    GO_TO_LOCAL,
-    GROUP_EXECUTE_TRIGGER,
-    HARDWARE,
-    INTERFACE_CLEAR,
-    LISTEN,
-    LOCAL_LOCKOUT,
-    READ_UNTIL_CHARACTER,
-    SELECTED_DEVICE_CLEAR,
-    SERIAL_POLL_DISABLE,
-    SERIAL_POLL_ENABLE,
-    TAKE_CONTROL,
-    TALK,
-    UNLISTEN,
-    UNTALK,
-    WRITE_REGISTERS,
-    FakeAdapter,
-    FakeBus,
-    FakeInstrument,
-)
 from pyvisa import constants
 from pyvisa.constants import (
     AccessModes,
@@ -69,6 +48,27 @@ from pyvisa_agilent82357.highlevel import (
     board_order,
     number_boards,
     parse_boards,
+)
+from pyvisa_agilent82357.testing import (
+    AUXILIARY,
+    GO_TO_LOCAL,
+    GROUP_EXECUTE_TRIGGER,
+    HARDWARE,
+    INTERFACE_CLEAR,
+    LISTEN,
+    LOCAL_LOCKOUT,
+    READ_UNTIL_CHARACTER,
+    SELECTED_DEVICE_CLEAR,
+    SERIAL_POLL_DISABLE,
+    SERIAL_POLL_ENABLE,
+    TAKE_CONTROL,
+    TALK,
+    UNLISTEN,
+    UNTALK,
+    WRITE_REGISTERS,
+    FakeAdapter,
+    FakeBus,
+    FakeInstrument,
 )
 
 BACKEND = "@agilent82357"
