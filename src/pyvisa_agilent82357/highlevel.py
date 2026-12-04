@@ -84,7 +84,8 @@ What each call sends, `own` being the adapter's address:
   (success), the termination character if `read_termination` is set
   (success_termination_character_read), or the count
   (success_max_count_read).  A read that follows one ended by its count,
-  on the same session with nothing between, does not address again.
+  on the same session with nothing between, not even a read that failed,
+  does not address again.
 - clear: the listen addressing, then SDC.  assert_trigger: then GET.
 - read_stb: a serial poll (adapter.Link.serial_poll()).
 - control_ren on an INSTR: REN asserted for the asrt modes and released
@@ -478,9 +479,11 @@ class _Session:
             self._refuse(f"a read of {size} bytes")
         board, link = self.board, self.board.link
         deadline = self._deadline()
-        if board.reading != self.handle:
+        # Given up before addressing: addressing that fails part way may
+        # have changed the talker.
+        continuing, board.reading = board.reading == self.handle, None
+        if not continuing:
             self._address_to_talk(link, deadline=deadline)
-        board.reading = None
         end_character = (
             self._kept[ResourceAttribute.termchar]
             if self._kept[ResourceAttribute.termchar_enabled]
