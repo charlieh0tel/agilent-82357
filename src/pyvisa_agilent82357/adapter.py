@@ -105,7 +105,9 @@ pyvisa resource raises.  Within timeouts_as_visa() so does any other USB
 transfer that times out (a register command, a read's request).  An abort
 that itself fails after a timeout is logged, and the timeout is what is
 raised.  Any other USB error (the adapter unplugged, a stalled endpoint)
-is raised as pyusb's usb.core.USBError.
+is raised as pyusb's usb.core.USBError.  So is one in asking an adapter's
+configuration: it is given one only when pyusb says it has none (an
+error with no errno), as configured again it answers no bulk command.
 A timeout is a whole number of ms, above 0, which to libusb is none.
 
 Letting go of the bus.  An instrument left addressed to talk takes ATN
@@ -601,9 +603,13 @@ class LibusbBus:
             logger.info("this platform has no kernel driver to detach")
         try:
             device.get_active_configuration()
-        except usb.core.USBError:
+        except usb.core.USBError as error:
             # Only an adapter that has no configuration is given one: set
-            # again, an 82357A answers no command (seen on one).
+            # again, an 82357A answers no command (seen on one).  pyusb
+            # says that with no errno; a failed request has one, and is
+            # raised.
+            if error.errno is not None:
+                raise
             device.set_configuration()
 
     def release(self, device: Any) -> None:
