@@ -140,6 +140,7 @@ import re
 from collections.abc import Callable, Iterable
 from contextlib import ExitStack
 from dataclasses import dataclass
+from importlib.metadata import version
 from itertools import count
 from typing import Any, NoReturn, TypeVar
 from weakref import finalize
@@ -187,6 +188,8 @@ logger = logging.getLogger(__name__)
 
 # pyvisa's name for this backend, as a ResourceManager takes it.
 BACKEND = "@agilent82357"
+# The distribution this package is installed as.
+DISTRIBUTION = "agilent-82357"
 # Names each board's serial number when the ResourceManager argument has
 # nothing before `@`.
 BOARDS_VARIABLE = "AGILENT_82357_BOARDS"
@@ -657,6 +660,7 @@ class Agilent82357Library(VisaLibraryBase):
     @staticmethod
     def get_debug_info() -> DebugInfo:
         return {
+            "Version": version(DISTRIBUTION),
             "Adapters": "Agilent 82357A and 82357B, on pyusb",
             BOARDS_VARIABLE: os.environ.get(BOARDS_VARIABLE, "not set"),
         }
