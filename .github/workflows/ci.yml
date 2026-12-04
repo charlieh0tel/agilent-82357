@@ -6,6 +6,8 @@ on:
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+  # The publish workflow runs it first.
+  workflow_call:
 
 jobs:
   ci:
