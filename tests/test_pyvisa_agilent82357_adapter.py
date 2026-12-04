@@ -13,31 +13,6 @@ from weakref import WeakValueDictionary
 import pytest
 import pyvisa
 import usb.core
-from fake_agilent_82357 import (
-    ABORT,
-    AUXILIARY,
-    FIRST_ADDRESS,
-    FIRST_PORT,
-    FIRST_SERIAL,
-    HARDWARE,
-    HARDWARE_AT_RESET,
-    LISTEN,
-    REQUESTING_SERVICE,
-    SERIAL_POLL_DISABLE,
-    SERIAL_POLL_ENABLE,
-    STANDBY,
-    STATUS,
-    TAKE_CONTROL,
-    TALK,
-    UNLISTEN,
-    UNTALK,
-    USB_BUS,
-    WRITE_END_WAIT_MS,
-    WRITE_REGISTERS,
-    FakeAdapter,
-    FakeBus,
-    FakeInstrument,
-)
 from pyvisa.constants import StatusCode
 from pyvisa.highlevel import VisaLibraryBase
 from pyvisa.resources import GPIBInstrument
@@ -72,6 +47,31 @@ from pyvisa_agilent82357.adapter import (
     ready_adapters,
 )
 from pyvisa_agilent82357.highlevel import BOARDS_VARIABLE, Agilent82357Library
+from pyvisa_agilent82357.testing import (
+    ABORT,
+    AUXILIARY,
+    FIRST_ADDRESS,
+    FIRST_PORT,
+    FIRST_SERIAL,
+    HARDWARE,
+    HARDWARE_AT_RESET,
+    LISTEN,
+    REQUESTING_SERVICE,
+    SERIAL_POLL_DISABLE,
+    SERIAL_POLL_ENABLE,
+    STANDBY,
+    STATUS,
+    TAKE_CONTROL,
+    TALK,
+    UNLISTEN,
+    UNTALK,
+    USB_BUS,
+    WRITE_END_WAIT_MS,
+    WRITE_REGISTERS,
+    FakeAdapter,
+    FakeBus,
+    FakeInstrument,
+)
 
 # The instrument's primary address, and its resource.
 ADDRESS = 11
