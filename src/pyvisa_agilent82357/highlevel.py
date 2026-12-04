@@ -98,11 +98,15 @@ What each call sends, `own` being the adapter's address:
   and read: as an INSTR's, with no addressing.
 - INTFC primary_address: the adapter's own address, which may be set.
 
-Timeouts.  `timeout` bounds each step of an operation, not the
-operation: the addressing, a write, each read of up to READ_CHUNK bytes,
-a serial poll up to its end.  A register command of a step has a time of
-its own, as do the serial poll disable and untalk that end a poll
-(UNADDRESS_TIMEOUT_MS).  A read or write that times out is aborted and raises
+Timeouts.  `timeout` bounds an operation's bus transfers together: a
+read's addressing and every READ_CHUNK of it, a write's addressing and
+its bytes, a serial poll up to its end.  A step not begun by then raises
+the timeout and sends nothing.  A register command has a time of its
+own (REGISTER_TIMEOUT_MS, REGISTER_READ_TIMEOUT_MS), not cut short by
+the timeout, so that its reply is not left to be taken for the next
+one's; so do the serial poll disable and untalk that end a poll
+(UNADDRESS_TIMEOUT_MS).  A read or
+write that times out is aborted, what it read is dropped, and it raises
 VisaIOError VI_ERROR_TMO.  An infinite timeout (None, inf) is a wait of
 INFINITE_TIMEOUT_MS, 24.8 days, during which Python takes no Ctrl-C: the
 wait is one libusb call.  A timeout of 0 (immediate) is 1 ms.
@@ -463,11 +467,11 @@ class _Session:
     def _set_primary_address(self, address: int, refused: _Refused) -> None:
         raise NotImplementedError
 
-    def _address_to_talk(self, link: Link) -> None:
+    def _address_to_talk(self, link: Link, *, deadline: Deadline) -> None:
         """Before a read."""
         raise NotImplementedError
 
-    def _address_to_listen(self, link: Link, *more: int) -> None:
+    def _address_to_listen(self, link: Link, *more: int, deadline: Deadline) -> None:
         """Before a write; then the bus commands `more`."""
         raise NotImplementedError
 
@@ -475,8 +479,9 @@ class _Session:
         if size <= 0:
             self._refuse(f"a read of {size} bytes")
         board, link = self.board, self.board.link
+        deadline = self._deadline()
         if board.reading != self.handle:
-            self._address_to_talk(link)
+            self._address_to_talk(link, deadline=deadline)
         board.reading = None
         end_character = (
             self._kept[ResourceAttribute.termchar]
@@ -488,7 +493,7 @@ class _Session:
             data, ended = link.receive(
                 min(size - len(taken), READ_CHUNK),
                 end_character=end_character,
-                deadline=self._deadline(),
+                deadline=deadline,
             )
             taken += data
             if ended & ENDED_BY_EOI:
@@ -508,10 +513,11 @@ class _Session:
         link = self._link()
         if not data:
             return 0
-        self._address_to_listen(link)
+        deadline = self._deadline()
+        self._address_to_listen(link, deadline=deadline)
         link.send(
             data,
-            deadline=self._deadline(),
+            deadline=deadline,
             eoi=self._kept[ResourceAttribute.send_end_enabled],
         )
         return len(data)
@@ -540,16 +546,16 @@ class _Session:
             ) from None
         if mode not in self._ren_modes():
             self._refuse(f"REN mode {mode.name}")
-        link = self._link()
+        link, deadline = self._link(), self._deadline()
         if mode in _REN_ASSERTED:
             link.remote_enable(True)
             self.board.remote = True
         if mode in _REN_LOCKOUT:
-            link.command(bytes([LOCAL_LOCKOUT]), deadline=self._deadline())
+            link.command(bytes([LOCAL_LOCKOUT]), deadline=deadline)
         if mode in _REN_ADDRESSED:
-            self._address_to_listen(link)
+            self._address_to_listen(link, deadline=deadline)
         if mode in _REN_TO_LOCAL:
-            self._address_to_listen(link, GO_TO_LOCAL)
+            self._address_to_listen(link, GO_TO_LOCAL, deadline=deadline)
         if mode in _REN_RELEASED:
             link.remote_enable(False)
             self.board.remote = False
@@ -576,14 +582,16 @@ class _InstrumentSession(_Session):
         self._fixed[ResourceAttribute.gpib_primary_address] = address
         self._fixed[ResourceAttribute.suppress_end_enabled] = constants.VI_FALSE
 
-    def _address_to_talk(self, link: Link) -> None:
-        link.talk(self.address, deadline=self._deadline())
+    def _address_to_talk(self, link: Link, *, deadline: Deadline) -> None:
+        link.talk(self.address, deadline=deadline)
 
-    def _address_to_listen(self, link: Link, *more: int) -> None:
-        link.listen(self.address, *more, deadline=self._deadline())
+    def _address_to_listen(self, link: Link, *more: int, deadline: Deadline) -> None:
+        link.listen(self.address, *more, deadline=deadline)
 
     def clear(self) -> None:
-        self._address_to_listen(self._link(), SELECTED_DEVICE_CLEAR)
+        self._address_to_listen(
+            self._link(), SELECTED_DEVICE_CLEAR, deadline=self._deadline()
+        )
 
     def read_stb(self) -> int:
         return self._link().serial_poll(self.address, deadline=self._deadline())
@@ -591,7 +599,9 @@ class _InstrumentSession(_Session):
     def assert_trigger(self, protocol: TriggerProtocol) -> None:
         if protocol != TriggerProtocol.default:
             self._refuse(f"trigger protocol {protocol!r}")
-        self._address_to_listen(self._link(), GROUP_EXECUTE_TRIGGER)
+        self._address_to_listen(
+            self._link(), GROUP_EXECUTE_TRIGGER, deadline=self._deadline()
+        )
 
     def _ren_modes(self) -> Iterable[RENLineOperation]:
         return RENLineOperation
@@ -619,10 +629,10 @@ class _InterfaceSession(_Session):
     def _set_primary_address(self, address: int, refused: _Refused) -> None:
         self._link().set_address(address)
 
-    def _address_to_talk(self, link: Link) -> None:
+    def _address_to_talk(self, link: Link, *, deadline: Deadline) -> None:
         """An interface's read is of whoever was addressed to talk."""
 
-    def _address_to_listen(self, link: Link, *more: int) -> None:
+    def _address_to_listen(self, link: Link, *more: int, deadline: Deadline) -> None:
         """An interface's write is to whoever was addressed to listen."""
 
     def gpib_command(self, data: bytes) -> int:

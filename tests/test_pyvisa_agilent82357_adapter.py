@@ -26,6 +26,7 @@ from fake_agilent_82357 import (
     SERIAL_POLL_DISABLE,
     SERIAL_POLL_ENABLE,
     STANDBY,
+    STATUS,
     TAKE_CONTROL,
     TALK,
     UNLISTEN,
@@ -49,6 +50,7 @@ from pyvisa_agilent82357.adapter import (
     MODEL_A,
     MODEL_B,
     MODELS,
+    MS_PER_S,
     PLACEHOLDER_SERIAL,
     READ_CHUNK,
     AdapterError,
@@ -891,6 +893,43 @@ def test_read_stb_that_times_out_ends_the_poll_in_its_own_time(clock: Clock) -> 
     assert adapter.commands == [POLL, END_POLL]
     assert adapter.aborts == [FLUSH]
     assert not adapter.serial_poll
+
+
+def test_one_timeout_bounds_a_read_of_many_chunks(clock: Clock) -> None:
+    adapter, instrument, resource = opened()
+    adapter.elapse = clock.elapse
+    # The first chunk's transfer ends as the timeout does.
+    adapter.ends_late = True
+    instrument.output.append(b"x" * (READ_CHUNK + 1))
+    with pytest.raises(pyvisa.errors.VisaIOError) as raised:
+        resource.read_bytes(READ_CHUNK + 1)
+    assert raised.value.error_code == StatusCode.error_timeout
+    # No second chunk was asked for.
+    assert len(adapter.reads) == 1
+
+
+def test_a_write_whose_addressing_used_the_timeout_up_sends_nothing(
+    clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter, instrument, resource = opened()
+    control = adapter.ctrl_transfer
+
+    def slow_status(*args: Any) -> Any:
+        answer = control(*args)
+        # The status that ends the addressing comes as the timeout ends.
+        if args[2] == STATUS:
+            clock.elapse(resource.timeout / MS_PER_S)
+        return answer
+
+    monkeypatch.setattr(adapter, "ctrl_transfer", slow_status)
+    with pytest.raises(pyvisa.errors.VisaIOError) as raised:
+        resource.write("*RST")
+    assert raised.value.error_code == StatusCode.error_timeout
+    assert adapter.commands == [
+        bytes([UNLISTEN, TALK | DEFAULT_ADDRESS, LISTEN | ADDRESS])
+    ]
+    assert instrument.heard == []
+    assert adapter.aborts == []
 
 
 def test_a_deadline_is_whole_ms_left_rounded_up(clock: Clock) -> None:
