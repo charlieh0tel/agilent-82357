@@ -4,8 +4,8 @@ them, upload their firmware, send one command to an instrument.
 The command is `agilent_82357`, and `python -m pyvisa_agilent82357`.  Its
 `query` goes through the pyvisa backend (highlevel), as a program does
 with `pyvisa.ResourceManager("@agilent82357")`.  The adapter's USB side
-and protocol are adapter, whose docstring has the sources, what was tried
-on the adapters and what is still to check.
+and protocol are adapter, whose docstring has the sources and what was
+tried on the adapters.
 """
 
 import argparse

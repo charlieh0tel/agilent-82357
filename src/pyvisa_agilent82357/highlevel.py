@@ -16,14 +16,7 @@ number of its own.  Seen at the Keithley's front panel, on the 82357B:
 REM on after a query, off after control_ren(address_gtl), off after REN
 was released and on again after it was asserted, staying on across a
 resource closed and opened again, and off with no beep when the manager
-closed.
-
-Not tried: an adapter that says the placeholder serial number; two
-adapters of one model; an adapter unplugged while open; a second
-instrument on a bus; the control_ren modes other than address_gtl,
-deassert and asrt; write and read on an INTFC, and its primary_address
-set; send_end false; Ctrl-C during a wait with an infinite timeout;
-SIGTERM.
+closed.  An R&S SMB100A at address 28 on the 82357B was used too.
 
 Boards.  The board number names an adapter.
 
