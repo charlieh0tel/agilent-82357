@@ -106,7 +106,10 @@ told, as an abort with no read going on answers nothing, as does one
 answered late.  A timed-out read or write raises
 pyvisa.errors.VisaIOError with StatusCode.error_timeout, which is what a
 pyvisa resource raises.  Within timeouts_as_visa() so does any other USB
-transfer that times out (a register command, a read's request).  An abort
+transfer that times out (a register command, a read's request).  A
+register command that times out, or takes a reply not its own, may have
+its reply still to come: before the next one, bulk in is read and what
+it holds dropped, until it holds nothing for LATE_REPLY_TIMEOUT_MS.  An abort
 that itself fails after a timeout is logged, and the timeout is what is
 raised.  Any other USB error (the adapter unplugged, a stalled endpoint)
 is raised as pyusb's usb.core.USBError.  So is one in asking an adapter's
@@ -260,6 +263,10 @@ REGISTER_TIMEOUT_MS = 1000
 REGISTER_READ_TIMEOUT_MS = 10000
 CONTROL_TIMEOUT_MS = 100
 ABORT_REPLY_TIMEOUT_MS = 100
+# How long bulk in is read for a register command's late reply, ms, and
+# the most packets taken so.
+LATE_REPLY_TIMEOUT_MS = 100
+LATE_REPLY_PACKETS = 8
 # A firmware upload's requests, ms.
 UPLOAD_TIMEOUT_MS = 1000
 # The write-end packet the firmware sends after an aborted write is waited
@@ -933,13 +940,42 @@ class Link:
         self.address = DEFAULT_ADDRESS
         # The hardware control register's value while in use.
         self.hardware = 0
+        # Whether a register command's reply may yet come: the command
+        # timed out, or the reply taken was another's.
+        self._reply_pending = False
+
+    def _drop_late_reply(self) -> None:
+        """Take and drop what bulk in holds, until it holds nothing for
+        LATE_REPLY_TIMEOUT_MS: else the next command would take a late
+        reply for its own, and, the same command, not know it."""
+        for _ in range(LATE_REPLY_PACKETS):
+            try:
+                late = self.device.read(
+                    BULK_IN, _REGISTER_REPLY_SIZE, LATE_REPLY_TIMEOUT_MS
+                )
+            except usb.core.USBTimeoutError:
+                self._reply_pending = False
+                return
+            logger.warning("dropped a late reply: %s", bytes(late).hex(" ") or "empty")
+        raise AdapterError(
+            f"bulk in still answers after {LATE_REPLY_PACKETS} late packets"
+        )
 
     def _exchange(self, request: bytes, reply_timeout_ms: int) -> bytes:
         """A register command and its reply, without the two-byte header."""
-        self.device.write(self.model.bulk_out, request, REGISTER_TIMEOUT_MS)
-        reply = bytes(self.device.read(BULK_IN, _REGISTER_REPLY_SIZE, reply_timeout_ms))
+        if self._reply_pending:
+            self._drop_late_reply()
         command = request[0]
+        try:
+            self.device.write(self.model.bulk_out, request, REGISTER_TIMEOUT_MS)
+            reply = bytes(
+                self.device.read(BULK_IN, _REGISTER_REPLY_SIZE, reply_timeout_ms)
+            )
+        except usb.core.USBTimeoutError:
+            self._reply_pending = True
+            raise
         if len(reply) < 2 or reply[0] != ~command & 0xFF:
+            self._reply_pending = True
             raise AdapterError(
                 f"command {command:#04x} answered {reply.hex(' ') or 'nothing'}"
             )
