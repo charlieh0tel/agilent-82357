@@ -2,8 +2,10 @@
 on the fake adapter."""
 
 import gc
+import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
 
@@ -151,6 +153,9 @@ def test_pyvisa_finds_the_backend(usb: FakeBus) -> None:
     assert get_wrapper_class("agilent82357") is Agilent82357Library
     assert "agilent82357" in list_backends()
     assert debug_info()[BOARDS_VARIABLE] == "not set"
+    pyproject = Path(__file__).parents[1] / "pyproject.toml"
+    project = tomllib.loads(pyproject.read_text())["project"]
+    assert debug_info()["Version"] == project["version"]
     with manager() as rm:
         assert isinstance(rm.visalib, Agilent82357Library)
         assert rm.visalib.library_path == BY_SERIAL
