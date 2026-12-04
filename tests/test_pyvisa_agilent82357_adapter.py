@@ -928,6 +928,47 @@ def test_read_stb_that_times_out_still_ends_the_poll() -> None:
     assert adapter.unread == 0
 
 
+def test_read_stb_whose_enabling_fails_still_ends_the_poll(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter, _, resource = opened()
+    control = adapter.ctrl_transfer
+    failed: list[tuple[Any, ...]] = []
+
+    def no_first_status(*args: Any) -> Any:
+        # The enabling reached the bus; its status request fails.
+        if args[2] == STATUS and not failed:
+            failed.append(args)
+            raise usb.core.USBError("Pipe error")
+        return control(*args)
+
+    monkeypatch.setattr(adapter, "ctrl_transfer", no_first_status)
+    with pytest.raises(usb.core.USBError, match="Pipe error"):
+        resource.read_stb()
+    assert adapter.commands == [POLL, END_POLL]
+    assert not adapter.serial_poll
+
+
+def test_read_stb_whose_end_fails_too_raises_the_first_failure(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, _, resource = opened()
+    adapter.instruments[ADDRESS + 1] = adapter.instruments.pop(ADDRESS)
+    write = adapter.write
+
+    def no_end(endpoint: int, data: bytes, timeout: int | None = None) -> int:
+        if data.endswith(END_POLL):
+            raise usb.core.USBError("Pipe error")
+        return write(endpoint, data, timeout)
+
+    monkeypatch.setattr(adapter, "write", no_end)
+    with pytest.raises(pyvisa.errors.VisaIOError) as raised:
+        resource.read_stb()
+    assert raised.value.error_code == StatusCode.error_timeout
+    assert "ending the serial poll failed" in caplog.text
+    assert "Pipe error" in caplog.text
+
+
 def test_read_stb_that_times_out_ends_the_poll_in_its_own_time(clock: Clock) -> None:
     adapter, _, resource = opened()
     adapter.elapse = clock.elapse

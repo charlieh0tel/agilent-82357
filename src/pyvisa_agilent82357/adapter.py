@@ -896,6 +896,10 @@ class Deadline:
         return max(math.ceil((self.at - time.monotonic()) * MS_PER_S), 1)
 
 
+# What a bus operation raises when it fails.
+_BUS_ERRORS = (AdapterError, pyvisa.errors.VisaIOError, usb.core.USBError)
+
+
 def _unaddress_deadline() -> Deadline:
     """For the bus commands that leave nobody addressed after an
     operation, which have their own time even if it timed out."""
@@ -1007,7 +1011,7 @@ class Link:
         case."""
         try:
             self.command(bytes([UNTALK, UNLISTEN]), deadline=_unaddress_deadline())
-        except (AdapterError, pyvisa.errors.VisaIOError, usb.core.USBError) as error:
+        except _BUS_ERRORS as error:
             logger.debug("untalk and unlisten failed: %s", error)
 
     def idle(self) -> None:
@@ -1129,27 +1133,42 @@ class Link:
         """The status byte of the instrument at `address`, by an IEEE 488.1
         serial poll: unlisten, the adapter to listen, serial poll enable
         and the instrument to talk; one byte read; serial poll disable and
-        untalk, sent also when the read fails, and in a time of their own
-        (UNADDRESS_TIMEOUT_MS).  Bit 6 (0x40) is set if the
+        untalk, in a time of their own (UNADDRESS_TIMEOUT_MS), sent also
+        when the rest fails, the enabling included: it may have reached
+        the bus.  If they fail then too, that is logged, and the first
+        failure is what is raised.  Bit 6 (0x40) is set if the
         instrument was requesting service, and the poll ends the request."""
-        self.command(
-            bytes(
-                [UNLISTEN, LISTEN | self.address, SERIAL_POLL_ENABLE, TALK | address]
-            ),
-            deadline=deadline,
-        )
         try:
-            data, ended = self.receive(1, end_character=None, deadline=deadline)
-        finally:
             self.command(
-                bytes([SERIAL_POLL_DISABLE, UNTALK]), deadline=_unaddress_deadline()
+                bytes(
+                    [
+                        UNLISTEN,
+                        LISTEN | self.address,
+                        SERIAL_POLL_ENABLE,
+                        TALK | address,
+                    ]
+                ),
+                deadline=deadline,
             )
+            data, ended = self.receive(1, end_character=None, deadline=deadline)
+        except _BUS_ERRORS:
+            try:
+                self._end_poll()
+            except _BUS_ERRORS as error:
+                logger.warning("ending the serial poll failed: %s", error)
+            raise
+        self._end_poll()
         if len(data) != 1:
             raise AdapterError(
                 f"GPIB address {address}: a serial poll read {len(data)}"
                 f" bytes, ended with {describe_ending(ended)}"
             )
         return data[0]
+
+    def _end_poll(self) -> None:
+        self.command(
+            bytes([SERIAL_POLL_DISABLE, UNTALK]), deadline=_unaddress_deadline()
+        )
 
     def send(self, data: bytes, *, deadline: Deadline, eoi: bool = True) -> None:
         """Data to the addressed listeners, EOI with the last byte unless
