@@ -47,7 +47,8 @@ Boards.  The board number names an adapter.
   only after the manager is closed.
 
 Sessions.  The first session on a board claims the adapter, sets it up as
-system controller at primary address 21, pulses IFC and asserts REN.  The
+system controller at primary address 21, pulses IFC and asserts REN.  A
+bring-up that fails idles the adapter as far as it can and gives it up.  The
 adapter then stays up, REN asserted, until the resource manager is closed:
 every later session on the board shares the link, and one opened after
 all were closed sends no bring-up and no IFC.  Closing a session sends
@@ -145,6 +146,7 @@ from itertools import count
 from typing import Any, NoReturn, TypeVar
 from weakref import finalize
 
+import usb.core
 from pyvisa import attributes, constants, rname
 from pyvisa.constants import (
     AccessModes,
@@ -330,6 +332,15 @@ def _shut_down(bus: UsbBus, boards: dict[int, _Board]) -> None:
 def _idle(link: Link) -> None:
     with timeouts_as_visa():
         link.idle()
+
+
+def _idle_after_failure(link: Link) -> None:
+    """Idle an adapter whose bring-up failed, which may have left IFC or
+    REN asserted; a failure is logged, so that the bring-up's is raised."""
+    try:
+        _idle(link)
+    except (AdapterError, VisaIOError, usb.core.USBError) as error:
+        logger.warning("idling the adapter after its bring-up failed: %s", error)
 
 
 class _Session:
@@ -756,6 +767,7 @@ class Agilent82357Library(VisaLibraryBase):
             stack.callback(self._bus.release, found.device)
             self._bus.claim(found.device)
             link = Link(found.device, found.model)
+            stack.callback(_idle_after_failure, link)
             with timeouts_as_visa():
                 link.start(DEFAULT_ADDRESS)
             stack.pop_all()

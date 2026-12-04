@@ -16,6 +16,7 @@ from fake_agilent_82357 import (
     GO_TO_LOCAL,
     GROUP_EXECUTE_TRIGGER,
     HARDWARE,
+    INTERFACE_CLEAR,
     LISTEN,
     LOCAL_LOCKOUT,
     READ_UNTIL_CHARACTER,
@@ -26,6 +27,7 @@ from fake_agilent_82357 import (
     TALK,
     UNLISTEN,
     UNTALK,
+    WRITE_REGISTERS,
     FakeAdapter,
     FakeBus,
     FakeInstrument,
@@ -843,6 +845,24 @@ def test_a_bring_up_that_fails_gives_up_the_device(
     assert usb.claimed == usb.released == [usb.adapter]
     monkeypatch.undo()
     assert usb.claimed == [usb.adapter]
+
+
+def test_a_bring_up_that_fails_after_ifc_idles_the_adapter(
+    usb: FakeBus, rm: pyvisa.ResourceManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write = usb.adapter.write
+    ifc_released = bytes([WRITE_REGISTERS, 1, AUXILIARY, INTERFACE_CLEAR])
+
+    def ifc_stuck(endpoint: int, data: bytes, timeout: int | None = None) -> int:
+        if data == ifc_released:
+            raise USBError("Pipe error")
+        return write(endpoint, data, timeout)
+
+    monkeypatch.setattr(usb.adapter, "write", ifc_stuck)
+    with pytest.raises(USBError, match="Pipe error"):
+        rm.open_resource(RESOURCE)
+    assert usb.adapter.chip_reset
+    assert usb.claimed == usb.released == [usb.adapter]
 
 
 def two_more(usb: FakeBus) -> tuple[FakeAdapter, FakeAdapter, FakeAdapter]:
