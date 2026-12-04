@@ -101,7 +101,8 @@ The board number names an adapter.
 - `load-firmware [FILE]` uploads the firmware to every adapter that has
   none, waits for each to come back and prints it, with its serial
   number.  A file is one model's, and refused when adapters of both
-  models have none; a directory holds both.
+  models have none, also when AGILENT_82357_FIRMWARE names it; a
+  directory holds both.
 - `query ADDRESS COMMAND [--board N | --serial S] [--timeout S]` sends
   one command to one primary address and prints the answer, through the
   backend.  `--board` is the board number (default 0), `--serial` the

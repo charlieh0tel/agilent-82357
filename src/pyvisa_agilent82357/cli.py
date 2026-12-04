@@ -68,13 +68,6 @@ def _load_firmware(args: argparse.Namespace) -> int:
     if not bare:
         print("no adapter is without firmware", file=sys.stderr)
         return 0
-    models = {adapter.model.name for adapter in bare}
-    if len(models) > 1 and args.file is not None and not args.file.is_dir():
-        raise ValueError(
-            f"{args.file} is one model's firmware, and adapters of both"
-            f" models have none ({', '.join(sorted(models))}); give the"
-            " directory of both files, or no file"
-        )
     paths = {adapter.path for adapter in bare}
     for adapter in ready_adapters(firmware=args.file):
         if adapter.path in paths:

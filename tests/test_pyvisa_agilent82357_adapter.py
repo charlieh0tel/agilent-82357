@@ -369,6 +369,41 @@ def test_firmware_path(
     assert firmware_path(MODEL_B) == named
 
 
+def test_one_file_is_refused_when_adapters_of_both_models_have_none(
+    tmp_path: Path, firmware: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bus = FakeBus(MODEL_B, serial="MY2", ready=False)
+    other = bus.add(MODEL_A, serial="MY1", ready=False)
+    monkeypatch.setenv(FIRMWARE_VARIABLE, str(firmware))
+    with pytest.raises(ValueError, match=f"one model's firmware.*{FIRMWARE_VARIABLE}"):
+        ready_adapters(bus=bus)
+    monkeypatch.delenv(FIRMWARE_VARIABLE)
+    with pytest.raises(ValueError, match="82357A, 82357B"):
+        ready_adapters(firmware=firmware, bus=bus)
+    # Through the backend too, which names no file.
+    BUSES.append(bus)
+    monkeypatch.setenv(FIRMWARE_VARIABLE, str(firmware))
+    MANAGERS.append(pyvisa.ResourceManager("@agilent82357"))
+    with pytest.raises(ValueError, match="one model's firmware"):
+        MANAGERS[-1].list_resources("?*")
+    assert (bus.uploads, other.uploads) == (0, 0)
+    # A directory holds both models' files.
+    for model in MODELS:
+        (tmp_path / model.firmware_name).write_text(FIRMWARE)
+    monkeypatch.setenv(FIRMWARE_VARIABLE, str(tmp_path))
+    assert {found.state for found in ready_adapters(bus=bus)} == {State.READY}
+
+
+def test_one_file_is_uploaded_when_adapters_of_one_model_have_none(
+    firmware: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bus = FakeBus(MODEL_B, serial="MY2", ready=False)
+    other = bus.add(MODEL_A, serial="MY1")
+    monkeypatch.setenv(FIRMWARE_VARIABLE, str(firmware))
+    assert {found.state for found in ready_adapters(bus=bus)} == {State.READY}
+    assert (bus.uploads, other.uploads) == (MODEL_B.uploads, 0)
+
+
 def test_firmware_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(FIRMWARE_VARIABLE, raising=False)
     monkeypatch.setattr(adapter_module, "_BUNDLED_FIRMWARE", "absent")

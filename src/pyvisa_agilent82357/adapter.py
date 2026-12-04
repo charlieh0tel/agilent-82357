@@ -742,16 +742,23 @@ def _bundled_firmware() -> Traversable:
     return files(__package__) / _BUNDLED_FIRMWARE
 
 
+def _given_firmware(firmware: Path | None) -> Path | None:
+    """`firmware`, else what FIRMWARE_VARIABLE names; None if neither."""
+    if firmware is not None:
+        return firmware
+    if variable := os.environ.get(FIRMWARE_VARIABLE):
+        return Path(variable)
+    return None
+
+
 def firmware_path(model: Model, *, firmware: Path | None = None) -> Traversable:
     """The model's firmware file: `firmware`, else what FIRMWARE_VARIABLE
     names, else the one the package comes with, else the first in
     FIRMWARE_DIRS.  A directory stands for the file of linux-gpib's name
     in it.  Raises FirmwareNotFound."""
     places: list[Traversable]
-    if firmware is not None:
-        places = [firmware]
-    elif variable := os.environ.get(FIRMWARE_VARIABLE):
-        places = [Path(variable)]
+    if (given := _given_firmware(firmware)) is not None:
+        places = [given]
     else:
         places = [_bundled_firmware(), *FIRMWARE_DIRS]
     candidates = [p / model.firmware_name if p.is_dir() else p for p in places]
@@ -855,9 +862,21 @@ def ready_adapters(
 ) -> list[FoundAdapter]:
     """Every adapter on the bus, each with its firmware and so its serial
     number: uploaded, one adapter at a time, to each that has none.  The
-    file is firmware_path()'s.  Raises as an upload does."""
+    file is firmware_path()'s.  Raises ValueError, before any upload, if
+    that is one file, given or named by FIRMWARE_VARIABLE, and adapters of
+    both models have none: a file is one model's.  Raises as an upload
+    does."""
     bus = bus or LibusbBus()
-    return [_with_firmware(bus, found, firmware) for found in find_adapters(bus=bus)]
+    every = find_adapters(bus=bus)
+    bare = sorted({found.model.name for found in every if found.state is State.BARE})
+    given = _given_firmware(firmware)
+    if len(bare) > 1 and given is not None and not given.is_dir():
+        raise ValueError(
+            f"{given} is one model's firmware, and adapters of both models"
+            f" have none ({', '.join(bare)}); give the directory of both"
+            f" files, or none (nor {FIRMWARE_VARIABLE})"
+        )
+    return [_with_firmware(bus, found, firmware) for found in every]
 
 
 def _timeout() -> pyvisa.errors.VisaIOError:

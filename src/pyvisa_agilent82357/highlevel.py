@@ -48,7 +48,8 @@ Boards.  The board number names an adapter.
   list_resources()), firmware is first uploaded to every adapter that has
   none, whichever board was asked for, and the numbers are given after.
   The file is adapter.firmware_path()'s: AGILENT_82357_FIRMWARE, else the
-  package's own.
+  package's own.  If the variable names one file and adapters of both
+  models have none, nothing is uploaded and ValueError is raised.
 - A board keeps its adapter from its first session until the resource
   manager is closed, whatever is plugged in or taken out meanwhile; an
   adapter taken out and put back has no firmware, and is that board again
