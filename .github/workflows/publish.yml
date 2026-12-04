@@ -1,0 +1,65 @@
+# Publishes to PyPI when a GitHub release is published, by trusted
+# publishing: the `pypi` environment, which needs a reviewer's approval,
+# and PyPI's pending publisher for this repository and workflow.
+name: Publish
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  build:
+    needs: checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - name: The tag is v and the version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version="$(uv version --short)"
+          echo "tag ${TAG}, version ${version}"
+          [[ "${TAG}" == "v${version}" ]]
+      - run: uv build
+      - name: The wheel and sdist hold what they must and nothing private
+        run: |
+          wheel="$(unzip -Z1 dist/*.whl)"
+          sdist="$(tar tzf dist/*.tar.gz)"
+          printf '%s\n' "${wheel}" "${sdist}"
+          for file in __init__.py adapter.py highlevel.py cli.py testing.py \
+              py.typed firmware/NOTICE firmware/82357a_fw.hex \
+              firmware/measat_releaseX1.8.hex; do
+            grep -qx "pyvisa_agilent82357/${file}" <<< "${wheel}"
+            grep -q "/src/pyvisa_agilent82357/${file}\$" <<< "${sdist}"
+          done
+          ! grep -E 'third_party|(^|/)\.|/tools/|/docs/' <<< "${wheel}
+          ${sdist}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/agilent-82357/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
