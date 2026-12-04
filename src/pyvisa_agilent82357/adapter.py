@@ -98,8 +98,12 @@ is always system controller, with a primary address only, and compares all
 The adapter has no timeout of its own: a read lasts until the USB transfer
 times out, and then the transfer is aborted, what was read is dropped and
 the bus is free for the next operation.  A transfer that hands over bytes
-as it times out is aborted too, and is a timeout if the adapter was still
-reading.  A timed-out read or write raises
+as the deadline passes holds the whole reply if they end on a short
+packet: the firmware sends a read's bytes in full packets as they come,
+and ends the reply with a short one.  Else it is aborted and is a
+timeout: whether a zero-length packet ended a whole reply cannot be
+told, as an abort with no read going on answers nothing, as does one
+answered late.  A timed-out read or write raises
 pyvisa.errors.VisaIOError with StatusCode.error_timeout, which is what a
 pyvisa resource raises.  Within timeouts_as_visa() so does any other USB
 transfer that times out (a register command, a read's request).  An abort
@@ -247,6 +251,9 @@ READ_CHUNK = 16384
 # A bulk-in transfer for a read's reply is a whole number of these: a
 # multiple of both bulk packet sizes, 64 and the high-speed 82357B's 512.
 REPLY_BLOCK = 512
+# A full bulk packet at full speed, bytes; the high-speed one, 512, is a
+# multiple of it.
+FULL_SPEED_PACKET = 64
 # Timeouts of the reference, ms: a register command and its reply, a
 # register read's reply, a control request, the reply an abort releases.
 REGISTER_TIMEOUT_MS = 1000
@@ -1205,9 +1212,14 @@ class Link:
                 self.auxiliary(_TAKE_CONTROL)
             raise _timeout() from error
         # pyusb raises nothing for a transfer that timed out with bytes in
-        # hand; they are the whole reply only if no read is left to abort.
-        if deadline.passed() and self._abandon_read(count):
-            self.auxiliary(_TAKE_CONTROL)
+        # hand, which may be part of the reply: its last byte would be
+        # taken for the flags.  Only a short packet ends a whole reply,
+        # at either speed, when the length is not a multiple of the
+        # full-speed packet.
+        if deadline.passed() and not len(reply) % FULL_SPEED_PACKET:
+            with self._recovering():
+                self._abandon_read(count)
+                self.auxiliary(_TAKE_CONTROL)
             raise _timeout()
         # The reference takes control after every read, for the 9914's
         # address status to be valid.
@@ -1218,10 +1230,9 @@ class Link:
             raise AdapterError(f"a bus read ended with {describe_ending(reply[-1])}")
         return reply[:-1], reply[-1]
 
-    def _abandon_read(self, count: int) -> bool:
+    def _abandon_read(self, count: int) -> None:
         """After a read's transfer timed out: abort the read and drop the
-        reply that frees.  False if it freed none: no read was in
-        progress."""
+        reply that frees, if one comes."""
         self.abort(flush=True)
         try:
             dropped = self.device.read(
@@ -1230,6 +1241,5 @@ class Link:
         except usb.core.USBTimeoutError:
             logger.warning("no reply to the abort of a read; aborting again")
             self.abort(flush=False)
-            return False
+            return
         logger.debug("read timed out; dropped %d bytes", max(len(dropped) - 1, 0))
-        return True

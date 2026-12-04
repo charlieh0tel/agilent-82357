@@ -19,7 +19,6 @@ from fake_agilent_82357 import (
     FIRST_ADDRESS,
     FIRST_PORT,
     FIRST_SERIAL,
-    FULL_SPEED_PACKET,
     HARDWARE,
     HARDWARE_AT_RESET,
     LISTEN,
@@ -34,6 +33,7 @@ from fake_agilent_82357 import (
     UNTALK,
     USB_BUS,
     WRITE_END_WAIT_MS,
+    WRITE_REGISTERS,
     FakeAdapter,
     FakeBus,
     FakeInstrument,
@@ -47,12 +47,14 @@ from pyvisa_agilent82357 import highlevel
 from pyvisa_agilent82357.adapter import (
     DEFAULT_ADDRESS,
     ENDED_BY_EOI,
+    FULL_SPEED_PACKET,
     MODEL_A,
     MODEL_B,
     MODELS,
     MS_PER_S,
     PLACEHOLDER_SERIAL,
     READ_CHUNK,
+    REPLY_BLOCK,
     AdapterError,
     Deadline,
     FirmwareNotFound,
@@ -800,12 +802,16 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
     return clock
 
 
+# A message whose first packet's last byte would read as flags saying an
+# end character.
+PACKET_THEN_MORE = b"+" * (FULL_SPEED_PACKET - 1) + b"\n" + b"345\n"
+
+
 def test_a_transfer_that_times_out_part_way_is_a_timeout(clock: Clock) -> None:
     adapter, instrument, resource = opened()
     adapter.elapse = clock.elapse
-    adapter.late_part = 4
-    # Its fourth byte would read as flags saying an end character.
-    instrument.output.append(b"+12\n345\n")
+    adapter.late_part = FULL_SPEED_PACKET
+    instrument.output.append(PACKET_THEN_MORE)
     with pytest.raises(pyvisa.errors.VisaIOError) as raised:
         resource.read()
     assert raised.value.error_code == StatusCode.error_timeout
@@ -817,15 +823,60 @@ def test_a_transfer_that_times_out_part_way_is_a_timeout(clock: Clock) -> None:
     assert resource.read() == "next\n"
 
 
-def test_a_whole_reply_whose_transfer_ends_late_is_taken(clock: Clock) -> None:
+def test_a_whole_reply_whose_transfer_ends_late_on_a_short_packet_is_taken(
+    clock: Clock,
+) -> None:
     adapter, instrument, resource = opened()
     adapter.elapse = clock.elapse
     adapter.ends_late = True
     instrument.output.append(b"+1.5\n")
     assert resource.read() == "+1.5\n"
+    assert adapter.aborts == []
+    assert adapter.unread == 0
+
+
+def test_a_whole_reply_of_whole_packets_ending_late_is_a_timeout(
+    clock: Clock,
+) -> None:
+    adapter, instrument, resource = opened()
+    adapter.elapse = clock.elapse
+    adapter.ends_late = True
+    # With its flags byte, a packet: its end cannot be told from part of
+    # a reply.
+    instrument.output.append(b"+" * (FULL_SPEED_PACKET - 2) + b"\n")
+    with pytest.raises(pyvisa.errors.VisaIOError) as raised:
+        resource.read()
+    assert raised.value.error_code == StatusCode.error_timeout
     # Nothing was left to abort: asked to flush, then aborted outright.
     assert adapter.aborts == [FLUSH, 0]
     assert adapter.register_writes[-1] == (AUXILIARY, TAKE_CONTROL)
+    adapter.ends_late = False
+    instrument.output.append(b"next\n")
+    assert resource.read() == "next\n"
+
+
+def test_part_of_a_reply_and_no_answer_to_the_abort_is_a_timeout(
+    clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter, instrument, resource = opened()
+    adapter.elapse = clock.elapse
+    adapter.late_part = FULL_SPEED_PACKET
+    instrument.output.append(PACKET_THEN_MORE)
+    read = adapter.read
+    late: list[int] = []
+
+    def slow_after_abort(endpoint: int, size: int, timeout: int | None = None) -> Any:
+        # The reply the abort frees comes too late for the wait for it.
+        if adapter.aborts and size >= REPLY_BLOCK and not late:
+            late.append(size)
+            raise usb.core.USBTimeoutError("Operation timed out")
+        return read(endpoint, size, timeout)
+
+    monkeypatch.setattr(adapter, "read", slow_after_abort)
+    with pytest.raises(pyvisa.errors.VisaIOError) as raised:
+        resource.read()
+    assert raised.value.error_code == StatusCode.error_timeout
+    assert adapter.aborts == [FLUSH, 0]
 
 
 def test_an_abort_that_fails_does_not_hide_the_timeout(
@@ -982,11 +1033,21 @@ def test_read_stb_that_times_out_ends_the_poll_in_its_own_time(clock: Clock) -> 
     assert not adapter.serial_poll
 
 
-def test_one_timeout_bounds_a_read_of_many_chunks(clock: Clock) -> None:
+def test_one_timeout_bounds_a_read_of_many_chunks(
+    clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
     adapter, instrument, resource = opened()
-    adapter.elapse = clock.elapse
-    # The first chunk's transfer ends as the timeout does.
-    adapter.ends_late = True
+    write = adapter.write
+    after_read = bytes([WRITE_REGISTERS, 1, AUXILIARY, TAKE_CONTROL])
+
+    def slow(endpoint: int, data: bytes, timeout: int | None = None) -> int:
+        written = write(endpoint, data, timeout)
+        # The first chunk, taken whole, used the timeout up.
+        if data == after_read and adapter.reads:
+            clock.elapse(resource.timeout / MS_PER_S)
+        return written
+
+    monkeypatch.setattr(adapter, "write", slow)
     instrument.output.append(b"x" * (READ_CHUNK + 1))
     with pytest.raises(pyvisa.errors.VisaIOError) as raised:
         resource.read_bytes(READ_CHUNK + 1)

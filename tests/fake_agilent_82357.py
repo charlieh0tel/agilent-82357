@@ -18,6 +18,7 @@ from pyvisa_agilent82357.adapter import (
     ENDED_BY_CHARACTER,
     ENDED_BY_COUNT,
     ENDED_BY_EOI,
+    FULL_SPEED_PACKET,
     NOT_ADDRESSED,
     VENDOR_ID,
     Model,
@@ -87,8 +88,6 @@ SERIAL_POLL_DISABLE = 0x19
 # The status byte's bit saying the instrument requests service.
 REQUESTING_SERVICE = 0x40
 ADDRESSES = range(31)
-# Bytes of a bulk packet at full speed.
-FULL_SPEED_PACKET = 64
 # The USB address a fake bus gives its first device.
 FIRST_ADDRESS = 5
 # The USB bus every fake device is on, and the port of a bus's first.
@@ -153,11 +152,11 @@ class FakeAdapter:
     waits WRITE_END_WAIT_MS.  A read with nothing to read never
     answers, until it is aborted.
 
-    With `late_part`, a read's transfer times out with that many bytes of
-    the message handed over and the adapter still reading: the rest comes
-    at the abort.  With `ends_late`, a reply is whole but its transfer ends
-    only as it times out.  Either, and a transfer that times out, tells
-    `elapse` the time that took, s.
+    With `late_part`, whole packets of bytes, a read's transfer times out
+    with that many bytes of the message handed over and the adapter still
+    reading: the rest comes at the abort.  With `ends_late`, a reply is
+    whole but its transfer ends only as it times out.  Either, and a
+    transfer that times out, tells `elapse` the time that took, s.
     With `gone_at_release`, the loader's request that lets the CPU run
     fails, the adapter having left the bus.  `serial` is its serial-number
     string, which it has only with its firmware.
@@ -476,6 +475,8 @@ class FakeAdapter:
         talker = self.instruments.get(self.talker) if self.talker is not None else None
         if not self.late_part or self.serial_poll or talker is None:
             return None
+        # The firmware hands bytes over in full packets as they come.
+        assert self.late_part % self.packet == 0
         if not self._saying and talker.output:
             self._saying = talker.output.popleft()
         if len(self._saying) <= self.late_part:
