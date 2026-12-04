@@ -236,6 +236,34 @@ def test_another_session_s_read_addresses_for_itself(
     )
 
 
+def test_another_session_s_failed_addressing_ends_a_read_going_on(
+    usb: FakeBus,
+    rm: pyvisa.ResourceManager,
+    instrument: GPIBInstrument,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    usb.instruments[9] = FakeInstrument()
+    other = rm.open_resource("GPIB0::9::INSTR")
+    assert isinstance(other, GPIBInstrument)
+    usb.instruments[ADDRESS].output.append(b"0123456789")
+    assert instrument.read_bytes(4) == b"0123"
+    write = usb.adapter.write
+    to_talk_9 = bytes([UNLISTEN, LISTEN | DEFAULT_ADDRESS, TALK | 9])
+
+    def failing(endpoint: int, data: bytes, timeout: int | None = None) -> int:
+        # The other session's talk address, which may yet reach the bus.
+        if data.endswith(to_talk_9):
+            raise USBError("Pipe error")
+        return write(endpoint, data, timeout)
+
+    monkeypatch.setattr(usb.adapter, "write", failing)
+    with pytest.raises(USBError):
+        other.read_raw()
+    monkeypatch.setattr(usb.adapter, "write", write)
+    assert instrument.read_bytes(6) == b"456789"
+    assert usb.adapter.commands == [TO_TALK, TO_TALK]
+
+
 def test_read_bytes_reads_across_messages(
     usb: FakeBus, instrument: GPIBInstrument
 ) -> None:
