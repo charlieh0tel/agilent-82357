@@ -230,6 +230,8 @@ class FakeAdapter:
         self._aborted_write: bytes | None = None
         self.packet = FULL_SPEED_PACKET
         self.gone_at_release = False
+        # Bulk commands sent during a read or write, and so not taken.
+        self.refused = 0
         self.ends_late = False
         # Called with the seconds a transfer that timed out took.
         self.elapse: Callable[[float], None] | None = None
@@ -277,6 +279,12 @@ class FakeAdapter:
 
     def write(self, endpoint: int, data: bytes, timeout: int | None = None) -> int:
         assert self.ready and timeout and endpoint == self.model.bulk_out
+        if self._pending is not None or self._writing:
+            # The firmware takes no command until a read or write has
+            # ended: the endpoint NAKs.
+            self.refused += 1
+            self._elapse(timeout)
+            raise timed_out()
         command, body = data[0], data[1:]
         if command == WRITE_REGISTERS:
             pairs = body[1:]
@@ -447,8 +455,12 @@ class FakeAdapter:
             packet, self._aborted_write = self._aborted_write, None
             return packet
         assert endpoint == BULK_IN
-        if not self._bulk_in and self._pending is not None:
-            assert size_or_buffer > self._pending[0]
+        # Only a read with room for the reply takes it.
+        if (
+            not self._bulk_in
+            and self._pending is not None
+            and size_or_buffer > self._pending[0]
+        ):
             if (part := self._late_part()) is not None:
                 self._elapse(timeout)
                 return part
