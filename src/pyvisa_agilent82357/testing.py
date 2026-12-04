@@ -1,17 +1,29 @@
-"""A fake 82357A or 82357B behind a fake USB bus, for tests.
+"""A fake 82357A or 82357B behind a fake USB bus, for tests of code that
+uses the backend, with no adapter:
+
+    bus = FakeBus(MODEL_B)
+    bus.instruments[22] = FakeInstrument(lambda message: b"ACME,1\\n")
+    with installed(bus):
+        manager = pyvisa.ResourceManager("@agilent82357")
+        ...
 
 Made from the same reading of the protocol as pyvisa_agilent82357.adapter
-(its module docstring gives the sources), so it checks the driver against that reading,
-not against an adapter.
+(its module docstring gives the sources), so it checks the driver against
+that reading, not against an adapter.
 """
 
 import errno
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import ExitStack, contextmanager
 from typing import Any
+from unittest.mock import patch
+from weakref import WeakValueDictionary
 
 import usb.core
+from pyvisa.highlevel import VisaLibraryBase
 
+from pyvisa_agilent82357 import adapter, highlevel
 from pyvisa_agilent82357.adapter import (
     BULK_IN,
     ENDED_BY_ABORT,
@@ -640,3 +652,24 @@ class FakeBus:
 
     def release(self, device: UsbDevice) -> None:
         self.released.append(device)
+
+
+# The waits for a real adapter, s, which the fake needs none of.
+_WAITS = ("REENUMERATION_POLL_S", "INTERFACE_CLEAR_S", "BUS_SETTLE_S")
+
+
+@contextmanager
+def installed(bus: FakeBus) -> Iterator[FakeBus]:
+    """Within, the backend and the command use `bus` for USB and skip the
+    waits for a real adapter.  A resource manager is to be opened within
+    and closed before its end: pyvisa keeps one library for each library
+    path, and a fresh registry of them is used within."""
+    with ExitStack() as stack:
+        for module in (adapter, highlevel):
+            stack.enter_context(patch.object(module, "LibusbBus", lambda: bus))
+        for wait in _WAITS:
+            stack.enter_context(patch.object(adapter, wait, 0.0))
+        stack.enter_context(
+            patch.object(VisaLibraryBase, "_registry", WeakValueDictionary())
+        )
+        yield bus
