@@ -694,7 +694,8 @@ class HexRecord:
 def parse_intel_hex(text: str) -> list[HexRecord]:
     """The data records of an Intel HEX file, in its order.  Raises
     ValueError for a malformed line, a bad checksum, a record that is
-    neither data nor the end, anything after the end, and no end."""
+    neither data nor the end, anything after the end, no end and no
+    data."""
     records: list[HexRecord] = []
     ended = False
     for number, line in enumerate(text.splitlines(), start=1):
@@ -722,6 +723,8 @@ def parse_intel_hex(text: str) -> list[HexRecord]:
             raise ValueError(f"line {number}: record type {kind} not supported")
     if not ended:
         raise ValueError("no end record")
+    if not records:
+        raise ValueError("no data records")
     return records
 
 
