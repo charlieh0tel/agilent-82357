@@ -45,6 +45,7 @@ from pyvisa.resources import GPIBInstrument
 from pyvisa_agilent82357 import adapter as adapter_module
 from pyvisa_agilent82357 import highlevel
 from pyvisa_agilent82357.adapter import (
+    BULK_IN,
     DEFAULT_ADDRESS,
     ENDED_BY_EOI,
     FULL_SPEED_PACKET,
@@ -1097,6 +1098,58 @@ def test_a_deadline_passed_still_leaves_1_ms(clock: Clock) -> None:
     assert deadline.passed()
     # 0 ms to libusb is no timeout.
     assert deadline.left_ms() == 1
+
+
+def test_a_register_reply_that_comes_late_is_dropped(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, instrument, resource = opened()
+    read = adapter.read
+    late: list[int] = []
+
+    def slow_register_reply(
+        endpoint: int, size: int, timeout: int | None = None
+    ) -> Any:
+        # The first register reply is not waited for long enough: it stays
+        # on bulk in, for the next command to find.
+        if endpoint == BULK_IN and size < REPLY_BLOCK and not late:
+            late.append(size)
+            raise usb.core.USBTimeoutError("Operation timed out")
+        return read(endpoint, size, timeout)
+
+    monkeypatch.setattr(adapter, "read", slow_register_reply)
+    with pytest.raises(pyvisa.errors.VisaIOError) as raised:
+        resource.write("*RST")
+    assert raised.value.error_code == StatusCode.error_timeout
+    assert adapter.unread == 1
+    resource.write("*CLS")
+    assert instrument.heard == [b"*CLS"]
+    assert adapter.unread == 0
+    assert "dropped a late reply" in caplog.text
+
+
+def test_after_another_command_s_reply_its_own_is_dropped() -> None:
+    adapter, instrument, resource = opened()
+    adapter._bulk_in.append(bytes([0x00, 0]))
+    with pytest.raises(AdapterError, match="command 0x04 answered 00 00"):
+        resource.write("*RST")
+    resource.write("*CLS")
+    assert instrument.heard == [b"*CLS"]
+    assert adapter.unread == 0
+
+
+def test_bulk_in_that_does_not_empty_is_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter, _, resource = opened()
+    adapter._bulk_in.append(bytes([0x00, 0]))
+    with pytest.raises(AdapterError):
+        resource.write("*RST")
+    monkeypatch.setattr(
+        adapter, "read", lambda endpoint, size, timeout=None: bytes([0x00, 0])
+    )
+    with pytest.raises(AdapterError, match="still answers after 8 late packets"):
+        resource.write("*CLS")
 
 
 def test_adapter_error_code() -> None:
