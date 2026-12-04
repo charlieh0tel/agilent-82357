@@ -811,7 +811,8 @@ def _reenumerated(
 def _with_firmware(bus: UsbBus, found: FoundAdapter) -> FoundAdapter:
     """The adapter with its firmware: uploaded if it has none, as many
     times as the model takes, each upload waited for until the adapter is
-    back on the bus.  Raises AdapterError if it does not come back or
+    back on the bus.  The device is given up after each upload, even one
+    that fails.  Raises AdapterError if it does not come back or
     comes back without firmware; FirmwareNotFound."""
     if found.state is State.READY:
         return found
@@ -820,8 +821,10 @@ def _with_firmware(bus: UsbBus, found: FoundAdapter) -> FoundAdapter:
     for _ in range(model.uploads):
         logger.info("%s: uploading firmware", found)
         before = _addresses(bus)
-        _upload(found.device, model, records)
-        bus.release(found.device)
+        try:
+            _upload(found.device, model, records)
+        finally:
+            bus.release(found.device)
         found = _reenumerated(bus, found, before)
         if found.state is State.READY:
             return found
