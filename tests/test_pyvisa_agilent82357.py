@@ -69,6 +69,7 @@ from pyvisa_agilent82357.testing import (
     FakeAdapter,
     FakeBus,
     FakeInstrument,
+    installed,
 )
 
 BACKEND = "@agilent82357"
@@ -98,13 +99,29 @@ def fresh(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def usb(monkeypatch: pytest.MonkeyPatch) -> FakeBus:
+def usb() -> Iterator[FakeBus]:
     """A fake USB bus with a ready 82357B, serial MY2, and an instrument
     at ADDRESS on its GPIB."""
     bus = FakeBus(MODEL_B, serial="MY2")
     bus.instruments[ADDRESS] = FakeInstrument()
-    monkeypatch.setattr(highlevel, "LibusbBus", lambda: bus)
-    return bus
+    with installed(bus):
+        yield bus
+
+
+def test_the_testing_example() -> None:
+    bus = FakeBus(MODEL_B)
+    bus.instruments[22] = FakeInstrument(lambda message: b"ACME,1\n")
+    with installed(bus):
+        manager = pyvisa.ResourceManager("@agilent82357")
+        try:
+            instrument = manager.open_resource("GPIB0::22::INSTR")
+            assert isinstance(instrument, GPIBInstrument)
+            assert instrument.query("*IDN?") == "ACME,1\n"
+        finally:
+            manager.close()
+    assert bus.instruments[22].heard == [b"*IDN?\r\n"]
+    # The real bus again.
+    assert isinstance(adapter_module.LibusbBus, type)
 
 
 @contextmanager

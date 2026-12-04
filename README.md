@@ -115,7 +115,9 @@ uv run pre-commit install
 uv run ruff format --check && uv run ruff check && uv run mypy && uv run pytest
 ```
 
-The tests run on a fake adapter and touch no USB device.
+The tests run on a fake adapter and touch no USB device.  The fake is
+`pyvisa_agilent82357.testing`, for tests of code that uses the backend
+too; its docstring shows how.
 
 ## License
 
