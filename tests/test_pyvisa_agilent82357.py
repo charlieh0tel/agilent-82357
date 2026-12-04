@@ -48,7 +48,6 @@ from pyvisa_agilent82357 import highlevel
 from pyvisa_agilent82357.adapter import (
     BULK_IN,
     DEFAULT_ADDRESS,
-    FIRMWARE_VARIABLE,
     MODEL_A,
     MODEL_B,
     PLACEHOLDER_SERIAL,
@@ -90,7 +89,6 @@ def fresh(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(adapter_module, "INTERFACE_CLEAR_S", 0.0)
     monkeypatch.setattr(adapter_module, "BUS_SETTLE_S", 0.0)
     monkeypatch.delenv(BOARDS_VARIABLE, raising=False)
-    monkeypatch.delenv(FIRMWARE_VARIABLE, raising=False)
     # pyvisa keeps one library, and its manager, for each library path.
     monkeypatch.setattr(VisaLibraryBase, "_registry", WeakValueDictionary())
 

@@ -47,8 +47,7 @@ Boards.  The board number names an adapter.
   So whenever the adapters are looked for (a board's first open, and
   list_resources()), firmware is first uploaded to every adapter that has
   none, whichever board was asked for, and the numbers are given after.
-  The file is adapter.firmware_path()'s: AGILENT_82357_FIRMWARE, else the
-  package's own.
+  The file is adapter.firmware_path()'s: the package's own.
 - A board keeps its adapter from its first session until the resource
   manager is closed, whatever is plugged in or taken out meanwhile; an
   adapter taken out and put back has no firmware, and is that board again
@@ -171,7 +170,6 @@ from pyvisa_agilent82357.adapter import (
     DEFAULT_ADDRESS,
     ENDED_BY_CHARACTER,
     ENDED_BY_EOI,
-    FIRMWARE_VARIABLE,
     GO_TO_LOCAL,
     GROUP_EXECUTE_TRIGGER,
     LOCAL_LOCKOUT,
@@ -665,7 +663,6 @@ class Agilent82357Library(VisaLibraryBase):
         return {
             "Adapters": "Agilent 82357A and 82357B, on pyusb",
             BOARDS_VARIABLE: os.environ.get(BOARDS_VARIABLE, "not set"),
-            FIRMWARE_VARIABLE: os.environ.get(FIRMWARE_VARIABLE, "not set"),
         }
 
     def _init(self) -> None:

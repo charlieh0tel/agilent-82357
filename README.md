@@ -103,10 +103,8 @@ The board number names an adapter.
   by the default numbering, then model, state, USB serial number and USB
   port.  One without firmware has no board number yet, and nothing is
   uploaded.
-- `load-firmware [FILE]` uploads the firmware to every adapter that has
-  none, waits for each to come back and prints it, with its serial
-  number.  A file is one model's, and refused when adapters of both
-  models have none; a directory holds both.
+- `load-firmware` uploads the firmware to every adapter that has none,
+  waits for each to come back and prints it, with its serial number.
 - `query ADDRESS COMMAND [--board N | --serial S] [--timeout S]` sends
   one command to one primary address and prints the answer, through the
   backend.  `--board` is the board number (default 0), `--serial` the
@@ -130,11 +128,9 @@ adapters' maker.  The two files are package data, in
 `agilent_82357a/`.  The [NOTICE](src/pyvisa_agilent82357/firmware/NOTICE)
 beside them has the commit and checksums.
 
-The file uploaded is the one given (`load-firmware FILE`), else what
-`AGILENT_82357_FIRMWARE` names, else the package's own, else the one in
-`/usr/local/share/usb/agilent_82357a/` or
-`/usr/share/usb/agilent_82357a/`; a directory stands for the file of
-that name in it.
+The file uploaded is the package's own; only if it is missing, the one
+of that name in `/usr/local/share/usb/agilent_82357a/` or
+`/usr/share/usb/agilent_82357a/`.
 
 ## Tried and not tried
 

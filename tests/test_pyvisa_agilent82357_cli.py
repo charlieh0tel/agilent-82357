@@ -12,7 +12,6 @@ from pyvisa.highlevel import VisaLibraryBase, get_wrapper_class
 from pyvisa_agilent82357 import WRAPPER_CLASS, highlevel
 from pyvisa_agilent82357 import adapter as adapter_module
 from pyvisa_agilent82357.adapter import (
-    FIRMWARE_VARIABLE,
     MODEL_A,
     MODEL_B,
     PLACEHOLDER_SERIAL,
@@ -45,10 +44,15 @@ def no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def firmware(tmp_path: Path) -> Path:
-    path = tmp_path / "firmware.hex"
-    path.write_text(FIRMWARE)
-    return path
+def firmware(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A directory standing for the package's own, of FIRMWARE for each
+    model."""
+    directory = tmp_path / "firmware"
+    directory.mkdir()
+    for model in (MODEL_A, MODEL_B):
+        (directory / model.firmware_name).write_text(FIRMWARE)
+    monkeypatch.setattr(adapter_module, "_bundled_firmware", lambda: directory)
+    return directory
 
 
 def test_main_find(
@@ -90,15 +94,17 @@ def test_main_load_firmware(
 ) -> None:
     bus = FakeBus(MODEL_B, ready=False)
     monkeypatch.setattr(adapter_module, "LibusbBus", lambda: bus)
-    assert main(["load-firmware", str(tmp_path / "absent.hex")]) == 1
-    assert "linux-gpib distributes it" in capsys.readouterr().err
-    monkeypatch.setenv(FIRMWARE_VARIABLE, str(tmp_path / "absent.hex"))
+    (firmware / MODEL_B.firmware_name).unlink()
+    monkeypatch.setattr(adapter_module, "FIRMWARE_DIRS", (tmp_path / "absent",))
     assert main(["load-firmware"]) == 1
-    assert "absent.hex" in capsys.readouterr().err
+    assert "linux-gpib distributes it" in capsys.readouterr().err
     with pytest.raises(SystemExit):
-        main(["load-firmware", "--model", "82357B", str(firmware)])
+        main(["load-firmware", "--model", "82357B"])
+    with pytest.raises(SystemExit):
+        main(["load-firmware", str(tmp_path)])
     capsys.readouterr()
-    assert main(["load-firmware", str(firmware)]) == 0
+    (firmware / MODEL_B.firmware_name).write_text(FIRMWARE)
+    assert main(["load-firmware"]) == 0
     assert capsys.readouterr().out == (
         f"82357B, ready, serial {FIRST_SERIAL}, USB bus 1 port 1"
         f" address {FIRST_ADDRESS + 2}\n"
@@ -112,7 +118,6 @@ def test_main_load_firmware(
 
 
 def test_main_load_firmware_uploads_to_every_adapter_without_it(
-    firmware: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -120,11 +125,6 @@ def test_main_load_firmware_uploads_to_every_adapter_without_it(
     ready = bus.add(MODEL_B, serial="MY3")
     other = bus.add(MODEL_A, serial="MY1", ready=False)
     monkeypatch.setattr(adapter_module, "LibusbBus", lambda: bus)
-    monkeypatch.delenv(FIRMWARE_VARIABLE, raising=False)
-    # One model's file is not uploaded to the other model.
-    assert main(["load-firmware", str(firmware)]) == 1
-    assert "is one model's firmware, and adapters of both" in capsys.readouterr().err
-    assert (bus.uploads, other.uploads) == (0, 0)
     # The package's own files, each model its own.
     assert main(["load-firmware"]) == 0
     assert capsys.readouterr().out.splitlines() == [

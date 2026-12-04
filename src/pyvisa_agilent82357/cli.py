@@ -11,7 +11,6 @@ on the adapters and what is still to check.
 import argparse
 import logging
 import sys
-from pathlib import Path
 
 import pyvisa
 import usb.core
@@ -19,7 +18,6 @@ from pyvisa.constants import StatusCode
 from pyvisa.resources import GPIBInstrument
 
 from pyvisa_agilent82357.adapter import (
-    FIRMWARE_VARIABLE,
     MS_PER_S,
     AdapterError,
     FirmwareNotFound,
@@ -68,15 +66,8 @@ def _load_firmware(args: argparse.Namespace) -> int:
     if not bare:
         print("no adapter is without firmware", file=sys.stderr)
         return 0
-    models = {adapter.model.name for adapter in bare}
-    if len(models) > 1 and args.file is not None and not args.file.is_dir():
-        raise ValueError(
-            f"{args.file} is one model's firmware, and adapters of both"
-            f" models have none ({', '.join(sorted(models))}); give the"
-            " directory of both files, or no file"
-        )
     paths = {adapter.path for adapter in bare}
-    for adapter in ready_adapters(firmware=args.file):
+    for adapter in ready_adapters():
         if adapter.path in paths:
             print(adapter)
     return 0
@@ -134,13 +125,6 @@ def main(argv: list[str] | None = None) -> int:
         "load-firmware",
         help="upload the firmware to every adapter that has none, and print"
         " each once it is ready, with its serial number",
-    )
-    verb.add_argument(
-        "file",
-        type=Path,
-        nargs="?",
-        help="Intel HEX file, or the directory of both models' files (default"
-        f" ${FIRMWARE_VARIABLE}, then the files the package comes with)",
     )
     verb.set_defaults(act=_load_firmware)
     verb = verbs.add_parser(
