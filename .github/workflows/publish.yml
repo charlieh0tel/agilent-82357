@@ -37,8 +37,8 @@ jobs:
           sdist="$(tar tzf dist/*.tar.gz)"
           printf '%s\n' "${wheel}" "${sdist}"
           for file in __init__.py adapter.py highlevel.py cli.py testing.py \
-              py.typed firmware/NOTICE firmware/82357a_fw.hex \
-              firmware/measat_releaseX1.8.hex; do
+              py.typed firmware/NOTICE firmware/82357a.hex \
+              firmware/82357b.hex; do
             grep -qx "pyvisa_agilent82357/${file}" <<< "${wheel}"
             grep -q "/src/pyvisa_agilent82357/${file}\$" <<< "${sdist}"
           done
