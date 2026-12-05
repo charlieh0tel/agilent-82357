@@ -8,7 +8,7 @@ from weakref import WeakValueDictionary
 import pytest
 from pyvisa.highlevel import VisaLibraryBase, get_wrapper_class
 
-from pyvisa_agilent82357 import WRAPPER_CLASS, highlevel
+from pyvisa_agilent82357 import WRAPPER_CLASS, cli, highlevel
 from pyvisa_agilent82357 import adapter as adapter_module
 from pyvisa_agilent82357.adapter import (
     DEFAULT_ADDRESS,
@@ -199,26 +199,40 @@ def test_main_scan(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     bus = FakeBus(MODEL_A, serial="MY2")
-    # At the lowest and highest addresses, and one requesting service.
-    bus.instruments[0] = FakeInstrument()
-    bus.instruments[MAX_ADDRESS] = FakeInstrument()
-    requesting = bus.instruments[ADDRESS] = FakeInstrument()
+    # At the lowest and highest addresses, the highest older than *IDN?,
+    # and one requesting service.
+    first = bus.instruments[0] = identified("KEITHLEY,2015", set())
+    last = bus.instruments[MAX_ADDRESS] = FakeInstrument()
+    requesting = bus.instruments[ADDRESS] = identified("HP8560E,002,H03", set())
     requesting.status_byte = REQUESTING_SERVICE | 0x01
     # At the adapter's own address: never polled.
-    bus.instruments[DEFAULT_ADDRESS] = FakeInstrument()
+    own = bus.instruments[DEFAULT_ADDRESS] = identified("OWN", set())
     monkeypatch.setattr(highlevel, "LibusbBus", lambda: bus)
     monkeypatch.setattr(VisaLibraryBase, "_registry", WeakValueDictionary())
+    monkeypatch.setattr(cli, "_IDENTIFY_TIMEOUT_S", 0.01)
     monkeypatch.delenv(BOARDS_VARIABLE, raising=False)
     assert main(["scan", "--timeout", "0.01"]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        "GPIB0 address 0: status byte 0x00",
-        f"GPIB0 address {ADDRESS}: status byte 0x41",
-        f"GPIB0 address {MAX_ADDRESS}: status byte 0x00",
+        "GPIB0 address 0: status byte 0x00, KEITHLEY,2015",
+        f"GPIB0 address {ADDRESS}: status byte 0x41, HP8560E,002,H03",
+        (
+            f"GPIB0 address {MAX_ADDRESS}: status byte 0x00,"
+            " '*IDN?' not answered in 0.01 s"
+        ),
     ]
+    assert first.heard == last.heard == requesting.heard == [b"*IDN?"]
+    assert own.heard == []
     # The poll ended the request for service.
     assert requesting.status_byte == 0x01
     assert bus.released == [bus.adapter]
-    assert main(["scan", "--serial", "MY2", "--timeout", "0.01"]) == 0
+    assert main(["scan", "--no-identify", "--timeout", "0.01"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "GPIB0 address 0: status byte 0x00",
+        f"GPIB0 address {ADDRESS}: status byte 0x01",
+        f"GPIB0 address {MAX_ADDRESS}: status byte 0x00",
+    ]
+    assert first.heard == [b"*IDN?"]
+    assert main(["scan", "--serial", "MY2", "--no-identify", "--timeout", "0.01"]) == 0
     assert capsys.readouterr().out.splitlines()[0] == (
         "serial MY2 address 0: status byte 0x00"
     )
