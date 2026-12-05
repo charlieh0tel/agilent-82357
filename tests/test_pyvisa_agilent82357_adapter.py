@@ -625,6 +625,26 @@ def test_the_guard_of_a_device_gone(device_file: Path) -> None:
         pass
 
 
+def test_the_guard_of_a_device_leaving_the_bus(
+    device_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def leaving(path: Path, flags: int) -> int:
+        raise OSError(errno.ENODEV, os.strerror(errno.ENODEV), str(path))
+
+    monkeypatch.setattr(os, "open", leaving)
+    with pytest.raises(FileNotFoundError) as raised, LibusbBus().guard(USB_DEVICE, 0.0):
+        pass
+    assert raised.value.errno == errno.ENODEV
+
+
+def test_the_guard_raises_another_error_opening_the_file(
+    device_file: Path,
+) -> None:
+    device_file.chmod(0)
+    with pytest.raises(PermissionError), LibusbBus().guard(USB_DEVICE, 0.0):
+        pass
+
+
 def test_upload_not_needed() -> None:
     bus = FakeBus(MODEL_B)
     assert one_ready(bus=bus).device is bus.adapter

@@ -179,6 +179,7 @@ an upload is logged and the adapter waited for all the same, as fxload
 lets a device that has gone pass.
 """
 
+import errno
 import fcntl
 import logging
 import math
@@ -546,8 +547,8 @@ class UsbBus(Protocol):
         self, device: UsbDevice, timeout_s: float
     ) -> AbstractContextManager[None]:
         """Within, no other process that guards the device does.  Raises
-        FileNotFoundError if the device has left the bus, AdapterError if
-        another process holds it past `timeout_s`."""
+        FileNotFoundError if the device has left the bus or is leaving it,
+        AdapterError if another process holds it past `timeout_s`."""
 
 
 def _serial_the_host_keeps(device: Any) -> str | None:
@@ -617,7 +618,14 @@ class LibusbBus:
     @contextmanager
     def guard(self, device: Any, timeout_s: float) -> Iterator[None]:
         path = USB_DEVICE_FILES / f"{device.bus:03d}" / f"{device.address:03d}"
-        descriptor = os.open(path, os.O_RDONLY)
+        try:
+            descriptor = os.open(path, os.O_RDONLY)
+        except OSError as error:
+            # A device leaving the bus can still have its file, which
+            # then fails to open with ENODEV (Linux usbdev_open()).
+            if error.errno == errno.ENODEV:
+                raise FileNotFoundError(errno.ENODEV, error.strerror, path) from error
+            raise
         try:
             deadline = time.monotonic() + timeout_s
             waited = False
