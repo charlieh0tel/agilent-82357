@@ -54,9 +54,10 @@ to the CPUCS register holds the 8051 in reset, each HEX record is written,
 from its first upload still without firmware, at a new bus address, and
 takes a second.  The upload needs no claim of the device, so two
 processes could upload at once; each upload is made holding an exclusive
-flock(2) on the device's file in /dev/bus/usb (LibusbBus.guard()), held
-until the adapter is back on the bus.  A process that waited for it
-finds the device gone and goes on with the adapter at its port.  Only
+flock(2) on the device's file in /dev/bus/usb (LibusbBus.guard()), held,
+as are the 82357B's second device's, until the adapter has its firmware.
+A process that waited for it finds the device gone and the adapter at
+its port ready, and uploads nothing.  Only
 processes that use this module take the lock.
 
 Protocol.  A command is one bulk-out transfer; its reply is one bulk-in
@@ -185,7 +186,7 @@ import math
 import os
 import time
 from collections.abc import Iterator, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from importlib.resources import files
@@ -862,9 +863,12 @@ def _reenumerated(
 def _with_firmware(bus: UsbBus, found: FoundAdapter) -> FoundAdapter:
     """The adapter with its firmware: uploaded if it has none, as many
     times as the model takes, each upload waited for until the adapter is
-    back on the bus, holding bus.guard(); a device gone from the bus by
-    then is not uploaded to, and the adapter at its port is gone on with.
-    The device is given up after each upload, even one that fails.
+    back on the bus.  Each device is held by bus.guard() from before its
+    upload until the adapter has its firmware, so a process that waited
+    for one finds the adapter ready and uploads nothing; a device gone
+    from the bus by then is not uploaded to, and the adapter at its port
+    is gone on with.  The device is given up after each upload, even one
+    that fails.
     Raises AdapterError if it does not come back, comes back without
     firmware after this process's uploads, another process holds it too
     long, or it went while waited for and USB gives no ports to find it
@@ -875,31 +879,33 @@ def _with_firmware(bus: UsbBus, found: FoundAdapter) -> FoundAdapter:
     records = firmware_records(model)
     timeout_s = model.uploads * REENUMERATION_TIMEOUT_S + UPLOAD_LOCK_MARGIN_S
     uploads = 0
-    while found.state is State.BARE:
-        if uploads == model.uploads:
-            raise AdapterError(f"{found} after {model.uploads} uploads")
-        address = (found.device.bus, found.device.address)
-        try:
-            with bus.guard(found.device, timeout_s):
+    with ExitStack() as guards:
+        while found.state is State.BARE:
+            if uploads == model.uploads:
+                raise AdapterError(f"{found} after {model.uploads} uploads")
+            address = (found.device.bus, found.device.address)
+            try:
+                guards.enter_context(bus.guard(found.device, timeout_s))
+            except FileNotFoundError:
+                before = set()
+            else:
                 before = _addresses(bus)
-                if address in before:
-                    logger.info("%s: uploading firmware", found)
-                    try:
-                        _upload(found.device, model, records)
-                    finally:
-                        bus.release(found.device)
-                    uploads += 1
-                    found = _reenumerated(bus, found, before)
-                    continue
-        except FileNotFoundError:
-            pass
-        if found.device.port_numbers is None:
-            # Every adapter is then at the bus alone.
-            raise AdapterError(
-                f"{found}: left the bus while waited for, and USB gives no"
-                " ports, so it cannot be told from other adapters"
-            )
-        found = _reenumerated(bus, found, {address})
+            if address in before:
+                logger.info("%s: uploading firmware", found)
+                try:
+                    _upload(found.device, model, records)
+                finally:
+                    bus.release(found.device)
+                uploads += 1
+                found = _reenumerated(bus, found, before)
+                continue
+            if found.device.port_numbers is None:
+                # Every adapter is then at the bus alone.
+                raise AdapterError(
+                    f"{found}: left the bus while waited for, and USB gives"
+                    " no ports, so it cannot be told from other adapters"
+                )
+            found = _reenumerated(bus, found, {address})
     return found
 
 

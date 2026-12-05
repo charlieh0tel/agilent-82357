@@ -612,6 +612,8 @@ class FakeBus:
         self.released: list[UsbDevice] = []
         # Every device guarded, in order.
         self.guarded: list[UsbDevice] = []
+        # Each guard's start and end: ("held" or "let go", the device).
+        self.guards: list[tuple[str, UsbDevice]] = []
         # What another process does while the next guard waits for it.
         self.meanwhile: Callable[[], None] | None = None
         self.add(model, serial=serial, **port)
@@ -669,10 +671,14 @@ class FakeBus:
         if all(device is not port.adapter for port in self.ports):
             raise FileNotFoundError(f"USB address {device.address}")
         self.guarded.append(device)
+        self.guards.append(("held", device))
         if self.meanwhile:
             meanwhile, self.meanwhile = self.meanwhile, None
             meanwhile()
-        yield
+        try:
+            yield
+        finally:
+            self.guards.append(("let go", device))
 
 
 # The waits for a real adapter, s, which the fake needs none of.

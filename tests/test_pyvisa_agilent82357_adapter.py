@@ -480,7 +480,31 @@ def test_upload_82357b_takes_two(firmware: Path) -> None:
     assert first.cpucs == second.cpucs == [1, 0]
     assert bus.released == [first, second]
     assert bus.guarded == [first, second]
+    # The first is held until the second has been uploaded to.
+    assert bus.guards == [
+        ("held", first),
+        ("held", second),
+        ("let go", second),
+        ("let go", first),
+    ]
     assert (found.state, found.device) == (State.READY, ready)
+
+
+def test_no_upload_to_an_82357b_another_process_uploaded_to(
+    firmware: Path,
+) -> None:
+    bus = FakeBus(MODEL_B, ready=False)
+    port = bus.ports[0]
+
+    def both_uploads() -> None:
+        port.uploaded_elsewhere()
+        port.uploaded_elsewhere()
+
+    bus.meanwhile = both_uploads
+    found = one_ready(bus=bus)
+    assert all(device.cpucs == [] for device in bus.history)
+    assert bus.guarded == [bus.history[0]]
+    assert (found.state, found.device) == (State.READY, bus.adapter)
 
 
 def test_no_upload_to_an_adapter_another_process_uploaded_to(
