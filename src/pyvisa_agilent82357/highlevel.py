@@ -64,10 +64,14 @@ library does the same when the library is collected and at exit.  It is a
 finalize and not an atexit function because it holds no reference to the
 library, so a library dropped earlier is shut down then, and it runs once.
 
-Threads.  A lock of the library's makes each call wait for the one going
-on, on whichever board: a long read on one adapter holds up every other.
-A query is two calls, a write and a read; another thread's calls between
-them are fine, because the read addresses its instrument again.
+Threads.  Each board has a lock: a call waits for another thread's on
+the same board, and a call on another board goes on.  Opening, closing
+and listing take the library's lock, and a board's bring-up holds it, so
+a call waits for one going on.  Closing a session or the manager waits
+for the call going on on its board; a call that was waiting on a session
+closed meanwhile fails with VI_ERROR_INV_OBJECT.  A query is two calls,
+a write and a read; another thread's calls between them are fine,
+because the read addresses its instrument again.
 
 A process killed outright runs none of that: SIGKILL, and SIGTERM where
 the program has no handler for it (Python's default ends the process with
@@ -149,7 +153,7 @@ import re
 import threading
 from collections.abc import Callable, Iterable
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import wraps
 from importlib.metadata import version
 from itertools import count
@@ -328,6 +332,9 @@ class _Board:
     # The session whose last read ended by its count, with nothing on the
     # bus since: its next read goes on without addressing.
     reading: int | None = None
+    # Held through each call on the board's sessions, and through its
+    # shutdown.
+    lock: threading.RLock = field(default_factory=threading.RLock)
 
 
 def _shut_down(bus: UsbBus, boards: dict[int, _Board]) -> None:
@@ -335,6 +342,7 @@ def _shut_down(bus: UsbBus, boards: dict[int, _Board]) -> None:
     the others raise, and forget the boards."""
     with ExitStack() as stack:
         for board in boards.values():
+            stack.enter_context(board.lock)
             stack.callback(bus.release, board.found.device)
             stack.callback(_idle, board.link)
         boards.clear()
@@ -371,6 +379,8 @@ class _Session:
     ) -> None:
         self.board = board
         self.handle = handle
+        # Set, holding the board's lock, when the session is closed.
+        self.closed = False
         self.name = str(parsed)
         # Attribute -> its value, for those kept here.
         self._kept: dict[ResourceAttribute, Any] = {
@@ -714,7 +724,8 @@ class Agilent82357Library(VisaLibraryBase):
         self._sessions: dict[int, _Session] = {}
         self._managers: set[int] = set()
         self._handles = count(1)
-        # Held through each call that uses the boards or the sessions.
+        # Held through each change to the boards and the sessions, and
+        # each look at them.
         self._lock = threading.RLock()
 
     def _fail(
@@ -733,21 +744,25 @@ class Agilent82357Library(VisaLibraryBase):
             raise
         raise AssertionError(f"{status!r} is not an error status")
 
-    @_locked
     def _on(self, session: int, act: Callable[[_Session], _T]) -> _T:
         """What `act` returns of the session's object.  A refusal, and a
         transfer that timed out, is recorded and raised as pyvisa's
         error."""
         handle = VISASession(session)
-        if session not in self._sessions:
+        with self._lock:
+            opened = self._sessions.get(session)
+        if opened is None:
             self._fail(handle, StatusCode.error_invalid_object, "no such session")
-        try:
-            with timeouts_as_visa():
-                return act(self._sessions[session])
-        except _Refused as refused:
-            self._fail(handle, refused.status, refused.detail)
-        except VisaIOError as error:
-            self._fail(handle, StatusCode(error.error_code), "")
+        with opened.board.lock:
+            if opened.closed:
+                self._fail(handle, StatusCode.error_invalid_object, "closed")
+            try:
+                with timeouts_as_visa():
+                    return act(opened)
+            except _Refused as refused:
+                self._fail(handle, refused.status, refused.detail)
+            except VisaIOError as error:
+                self._fail(handle, StatusCode(error.error_code), "")
 
     def _adapters(self) -> tuple[dict[int, FoundAdapter], list[FoundAdapter]]:
         """Board number -> its adapter, and every adapter on the bus now,
@@ -900,9 +915,11 @@ class Agilent82357Library(VisaLibraryBase):
         return DEFAULT_ADDRESS
 
     def _close_session(self, handle: int) -> None:
-        board = self._sessions.pop(handle).board
-        if board.reading == handle:
-            board.reading = None
+        opened = self._sessions.pop(handle)
+        with opened.board.lock:
+            opened.closed = True
+            if opened.board.reading == handle:
+                opened.board.reading = None
 
     @_locked
     def close(
@@ -913,11 +930,17 @@ class Agilent82357Library(VisaLibraryBase):
         up and gives up its USB device."""
         if session in self._managers:
             if len(self._managers) == 1:
-                self._sessions.clear()
-                # If idling an adapter raises, the manager stays to be
-                # closed again, as pyvisa does when it is collected; the
-                # devices are given up by then, and nothing is left to do.
-                _shut_down(self._bus, self._boards)
+                with ExitStack() as held:
+                    for board in self._boards.values():
+                        held.enter_context(board.lock)
+                    for opened in self._sessions.values():
+                        opened.closed = True
+                    self._sessions.clear()
+                    # If idling an adapter raises, the manager stays to be
+                    # closed again, as pyvisa does when it is collected; the
+                    # devices are given up by then, and nothing is left to
+                    # do.
+                    _shut_down(self._bus, self._boards)
             self._managers.discard(session)
         elif session in self._sessions:
             self._close_session(session)

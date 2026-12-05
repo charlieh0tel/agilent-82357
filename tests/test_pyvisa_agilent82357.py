@@ -4,7 +4,7 @@ on the fake adapter."""
 import gc
 import threading
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -1109,43 +1109,131 @@ def test_a_board_keeps_its_adapter_when_the_numbers_change(usb: FakeBus) -> None
         assert usb.claimed[-1] is earlier.adapter
 
 
-# How long a thread in the lock test waits for another, at most: long
+# How long a thread in the lock tests waits for another, at most: long
 # past anything the fake does, short enough not to hang a broken test.
 THREAD_WAIT_S = 5.0
-# How long the lock test gives a thread that should be held up to get
+# How long the lock tests give a thread that should be held up to get
 # through anyway.
 HELD_UP_S = 0.05
+# How long a held-up write waits to be let go, at most: past a thread's
+# wait, so that a thread wrongly held up by it fails its wait.
+HOLD_S = 2 * THREAD_WAIT_S
 
 
-def test_a_call_from_another_thread_waits_for_the_one_going_on(
+class Held:
+    """Holds up the write to an instrument: `on_bus` is set while it is
+    on the bus, and `go` is set to let it end."""
+
+    def __init__(self, instrument: FakeInstrument) -> None:
+        self.on_bus, self.go = threading.Event(), threading.Event()
+        instrument.answer = self._hold
+
+    def _hold(self, message: bytes) -> None:
+        self.on_bus.set()
+        assert self.go.wait(HOLD_S)
+
+
+class Caller(threading.Thread):
+    """Calls `act` in a thread of its own, keeping what it raises."""
+
+    def __init__(self, act: Callable[[], object]) -> None:
+        super().__init__()
+        self.act = act
+        self.raised: VisaIOError | None = None
+
+    def run(self) -> None:
+        try:
+            self.act()
+        except VisaIOError as error:
+            self.raised = error
+
+    def held_up(self) -> bool:
+        self.join(HELD_UP_S)
+        return self.is_alive()
+
+    def ended(self) -> bool:
+        self.join(THREAD_WAIT_S)
+        return not self.is_alive()
+
+
+def opened(rm: pyvisa.ResourceManager, name: str) -> GPIBInstrument:
+    resource = rm.open_resource(name, write_termination="")
+    assert isinstance(resource, GPIBInstrument)
+    return resource
+
+
+def test_a_call_waits_for_another_threads_on_the_board(
     usb: FakeBus, rm: pyvisa.ResourceManager
 ) -> None:
-    # Set while the first write is on the bus, and set to let it end.
-    on_bus, go = threading.Event(), threading.Event()
-
-    def held(message: bytes) -> None:
-        on_bus.set()
-        assert go.wait(THREAD_WAIT_S)
-
-    usb.instruments[ADDRESS].answer = held
+    held = Held(usb.instruments[ADDRESS])
     other = usb.instruments[ADDRESS + 1] = FakeInstrument()
-    first = rm.open_resource(RESOURCE, write_termination="")
-    second = rm.open_resource(f"GPIB0::{ADDRESS + 1}::INSTR", write_termination="")
-    assert isinstance(first, GPIBInstrument)
-    assert isinstance(second, GPIBInstrument)
-    writes = [
-        threading.Thread(target=first.write, args=("FIRST",)),
-        threading.Thread(target=second.write, args=("SECOND",)),
-    ]
+    first = opened(rm, RESOURCE)
+    second = opened(rm, f"GPIB0::{ADDRESS + 1}::INSTR")
+    writes = [Caller(lambda: first.write("FIRST")), Caller(lambda: second.write("2"))]
     writes[0].start()
-    assert on_bus.wait(THREAD_WAIT_S)
+    assert held.on_bus.wait(THREAD_WAIT_S)
     writes[1].start()
-    writes[1].join(HELD_UP_S)
-    assert writes[1].is_alive()
+    assert writes[1].held_up()
     assert other.heard == []
-    go.set()
-    for write in writes:
-        write.join(THREAD_WAIT_S)
-        assert not write.is_alive()
+    held.go.set()
+    assert all(write.ended() for write in writes)
     assert usb.instruments[ADDRESS].heard == [b"FIRST"]
-    assert other.heard == [b"SECOND"]
+    assert other.heard == [b"2"]
+
+
+def test_a_call_on_another_board_goes_on(usb: FakeBus) -> None:
+    held = Held(usb.instruments[ADDRESS])
+    # Board 1, by its later serial number.
+    other = usb.add(MODEL_A, serial="MY3").instruments[ADDRESS] = FakeInstrument()
+    with manager() as rm:
+        first = opened(rm, RESOURCE)
+        second = opened(rm, f"GPIB1::{ADDRESS}::INSTR")
+        writes = [
+            Caller(lambda: first.write("FIRST")),
+            Caller(lambda: second.write("OTHER")),
+        ]
+        writes[0].start()
+        assert held.on_bus.wait(THREAD_WAIT_S)
+        writes[1].start()
+        ended = writes[1].ended()
+        held.go.set()
+        assert ended
+        assert writes[0].ended()
+        assert other.heard == [b"OTHER"]
+
+
+def test_closing_the_manager_waits_for_the_call_going_on(
+    usb: FakeBus, rm: pyvisa.ResourceManager
+) -> None:
+    held = Held(usb.instruments[ADDRESS])
+    first = opened(rm, RESOURCE)
+    write = Caller(lambda: first.write("FIRST"))
+    write.start()
+    assert held.on_bus.wait(THREAD_WAIT_S)
+    closing = Caller(rm.close)
+    closing.start()
+    assert closing.held_up()
+    assert usb.released == []
+    held.go.set()
+    assert write.ended() and closing.ended()
+    assert write.raised is None and closing.raised is None
+    assert usb.instruments[ADDRESS].heard == [b"FIRST"]
+    assert usb.released == [usb.adapter]
+
+
+def test_a_call_waiting_on_a_session_closed_meanwhile_fails(
+    usb: FakeBus, rm: pyvisa.ResourceManager
+) -> None:
+    library = rm.visalib
+    assert isinstance(library, Agilent82357Library)
+    # Opened by the library, so that pyvisa does not close it again.
+    session, _ = library.open(rm.session, RESOURCE)
+    with library._boards[0].lock:
+        write = Caller(lambda: library.write(session, b"LATE"))
+        write.start()
+        assert write.held_up()
+        library.close(session)
+    assert write.ended()
+    assert write.raised is not None
+    assert write.raised.error_code == StatusCode.error_invalid_object
+    assert usb.instruments[ADDRESS].heard == []
