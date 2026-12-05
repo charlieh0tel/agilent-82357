@@ -38,11 +38,15 @@ USB IDs, vendor 0x0957:
 - Both: bulk in 0x82.
 
 Firmware.  The adapter has none until it is uploaded, at every power-up.
-The files are linux-gpib's, from the firmware repository above:
-`82357a_fw.hex` (82357A) and `measat_releaseX1.8.hex` (82357B), Intel HEX.
-Copies are package data, in firmware/ beside this module (its NOTICE has
-their source and checksums), and are what is uploaded; only where they
-are missing are FIRMWARE_DIRS looked in (firmware_path()).  Both images
+The files, Intel HEX, have linux-gpib's names: `82357a_fw.hex`
+(82357A), linux-gpib's, from the firmware repository above, and
+`measat_releaseX1.8.hex` (82357B), the image in Agilent's Windows driver
+14.2.10005.0, which is linux-gpib's file of that name but says 500 mA,
+not 100 mA, in the bMaxPower of its configuration descriptors.  They are
+package data, in firmware/ beside this module (its NOTICE has their
+sources and checksums), and are what is uploaded; only where they are
+missing are FIRMWARE_DIRS looked in (firmware_path()), where linux-gpib's
+82357B file says 100 mA.  Both images
 end below their model's RAM, and their code addresses the CPUCS given
 here: 0x7Fxx registers in the 82357A's, 0xE6xx in the 82357B's.  The
 upload is the EZ-USB download to
