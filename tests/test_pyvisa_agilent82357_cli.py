@@ -1,11 +1,13 @@
 """The agilent_82357 command (pyvisa_agilent82357.cli), on the fake
 adapter."""
 
+import errno
 import runpy
 from pathlib import Path
 from weakref import WeakValueDictionary
 
 import pytest
+import usb.core
 from pyvisa.highlevel import VisaLibraryBase, get_wrapper_class
 
 from pyvisa_agilent82357 import WRAPPER_CLASS, cli, highlevel
@@ -245,6 +247,41 @@ def test_main_scan(
     )
     assert main(["scan", "--board", "1"]) == 1
     assert "no adapter is GPIB1" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("number", "printed"),
+    [
+        (
+            errno.EACCES,
+            f"USB: [Errno {errno.EACCES}] denied (README.md has the udev rule)\n",
+        ),
+        (
+            errno.EBUSY,
+            f"USB: [Errno {errno.EBUSY}] busy (another process has the adapter)\n",
+        ),
+        (errno.EIO, f"USB: [Errno {errno.EIO}] failed\n"),
+    ],
+)
+def test_main_usb_error_hint(
+    number: int,
+    printed: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    bus = FakeBus(MODEL_A, serial="MY2")
+    # What claiming the adapter says, as the USB error's text.
+    text = {errno.EACCES: "denied", errno.EBUSY: "busy", errno.EIO: "failed"}
+
+    def refuse(device: object) -> None:
+        raise usb.core.USBError(text[number], errno=number)
+
+    monkeypatch.setattr(bus, "claim", refuse)
+    monkeypatch.setattr(highlevel, "LibusbBus", lambda: bus)
+    monkeypatch.setattr(VisaLibraryBase, "_registry", WeakValueDictionary())
+    monkeypatch.delenv(BOARDS_VARIABLE, raising=False)
+    assert main(["query", str(ADDRESS), "*IDN?"]) == 1
+    assert capsys.readouterr().err.endswith(printed)
 
 
 def test_python_m_runs_the_command(

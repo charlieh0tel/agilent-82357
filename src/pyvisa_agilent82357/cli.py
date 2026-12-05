@@ -17,6 +17,7 @@ docstring has the sources and what was tried on the adapters.
 """
 
 import argparse
+import errno
 import logging
 import sys
 
@@ -45,6 +46,11 @@ _BOARD = 0
 # How long `scan` waits for each address's status byte unless told, in
 # seconds: an instrument answers a serial poll in milliseconds.
 _SCAN_TIMEOUT_S = 0.2
+# What to check, by the errno of a USB error.
+_USB_HINTS = {
+    errno.EACCES: "README.md has the udev rule",
+    errno.EBUSY: "another process has the adapter",
+}
 # What `scan` asks each instrument it finds, and how long it waits for
 # the answer, in seconds.
 _IDENTIFY = "*IDN?"
@@ -276,7 +282,8 @@ def main(argv: list[str] | None = None) -> int:
         print(error, file=sys.stderr)
         return 1
     except usb.core.USBError as error:
-        print(f"USB: {error} (README.md has the udev rule)", file=sys.stderr)
+        hint = _USB_HINTS.get(error.errno)
+        print(f"USB: {error}" + (f" ({hint})" if hint else ""), file=sys.stderr)
         return 1
     except OSError as error:
         # pyvisa's, for a library it could not make: a malformed
