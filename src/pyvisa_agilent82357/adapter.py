@@ -39,15 +39,13 @@ USB IDs, vendor 0x0957:
 
 Firmware.  The adapter has none until it is uploaded, at every power-up.
 The files, Intel HEX, are the images in Agilent's Windows driver
-14.2.10005.0, under the names linux-gpib's firmware repository above
-gives them: `82357a_fw.hex` (82357A), a later build than linux-gpib's,
-and `measat_releaseX1.8.hex` (82357B), linux-gpib's file but saying 500
-mA, not 100 mA, in the bMaxPower of its configuration descriptors.  They are
+14.2.10005.0: `82357a.hex` (82357A), a later build than linux-gpib's
+`82357a_fw.hex` from the firmware repository above, and `82357b.hex`
+(82357B), linux-gpib's `measat_releaseX1.8.hex` but saying 500 mA, not
+100 mA, in the bMaxPower of its configuration descriptors.  They are
 package data, in firmware/ beside this module (its NOTICE has their
-sources and checksums), and are what is uploaded; only where they are
-missing are FIRMWARE_DIRS looked in (firmware_path()), where linux-gpib's
-82357B file says 100 mA.  Both images
-end below their model's RAM, and their code addresses the CPUCS given
+sources and checksums), and are what is uploaded (firmware_path()).
+Both images end below their model's RAM, and their code addresses the CPUCS given
 here: 0x7Fxx registers in the 82357A's, 0xE6xx in the 82357B's.  The
 upload is the EZ-USB download to
 RAM: vendor request 0xA0 writes memory at the address in wValue; 1 written
@@ -219,12 +217,6 @@ BULK_IN = 0x82
 INTERFACE = 0
 # The package's directory of the files it comes with.
 _BUNDLED_FIRMWARE = "firmware"
-# Where linux-gpib's udev rules look for the files; looked in last.
-FIRMWARE_DIRS = (
-    Path("/usr/local/share/usb/agilent_82357a"),
-    Path("/usr/share/usb/agilent_82357a"),
-)
-FIRMWARE_SOURCE = "https://github.com/fmhess/linux_gpib_firmware (agilent_82357a/)"
 # The serial-number string the firmware says when the adapter's EEPROM
 # holds none.
 PLACEHOLDER_SERIAL = "US12345678"
@@ -478,7 +470,7 @@ class Model:
     cpucs: int
     # End of the RAM the built-in loader writes.
     ram_end: int
-    # The firmware file, as linux-gpib names it.
+    # The firmware file, in the package's firmware directory.
     firmware_name: str
     # Uploads it takes to come up with firmware.
     uploads: int
@@ -492,7 +484,7 @@ MODEL_A = Model(
     interrupt_in=0x86,
     cpucs=0x7F92,
     ram_end=0x1B40,
-    firmware_name="82357a_fw.hex",
+    firmware_name="82357a.hex",
     uploads=1,
 )
 MODEL_B = Model(
@@ -503,7 +495,7 @@ MODEL_B = Model(
     interrupt_in=0x88,
     cpucs=0xE600,
     ram_end=0x2000,
-    firmware_name="measat_releaseX1.8.hex",
+    firmware_name="82357b.hex",
     uploads=2,
 )
 MODELS = (MODEL_A, MODEL_B)
@@ -787,18 +779,14 @@ def _bundled_firmware() -> Traversable:
 
 
 def firmware_path(model: Model) -> Traversable:
-    """The model's firmware file, of linux-gpib's name: the one the package
-    comes with, else the first in FIRMWARE_DIRS.  Raises FirmwareNotFound."""
-    places: list[Traversable] = [_bundled_firmware(), *FIRMWARE_DIRS]
-    candidates = [place / model.firmware_name for place in places]
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    raise FirmwareNotFound(
-        f"no {model.name} firmware at {', '.join(str(c) for c in candidates)}."
-        f"  linux-gpib distributes it as {model.firmware_name} in"
-        f" {FIRMWARE_SOURCE}"
-    )
+    """The model's firmware file, the one the package comes with.  Raises
+    FirmwareNotFound."""
+    path = _bundled_firmware() / model.firmware_name
+    if not path.is_file():
+        raise FirmwareNotFound(
+            f"no {model.name} firmware at {path}: the package is incomplete"
+        )
+    return path
 
 
 def firmware_records(model: Model) -> list[HexRecord]:

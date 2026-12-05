@@ -80,11 +80,10 @@ opened or resources are listed.
 
 The firmware is not this project's; it is its copyright holder's, the
 adapters' maker.  The package includes the images in Agilent's Windows
-driver 14.2.10005.0, under linux-gpib's names
-(<https://github.com/fmhess/linux_gpib_firmware>, `agilent_82357a/`):
-`82357a_fw.hex`, a later build than linux-gpib's, and
-`measat_releaseX1.8.hex`, linux-gpib's file but saying 500 mA, not
-100 mA, in bMaxPower.  Their
+driver 14.2.10005.0: `82357a.hex`, a later build than linux-gpib's
+(<https://github.com/fmhess/linux_gpib_firmware>, `agilent_82357a/`),
+and `82357b.hex`, linux-gpib's but saying 500 mA, not 100 mA, in
+bMaxPower.  Their
 [NOTICE](src/pyvisa_agilent82357/firmware/NOTICE) has the sources and
 checksums.
 

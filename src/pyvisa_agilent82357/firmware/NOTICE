@@ -9,7 +9,7 @@ until it is uploaded, at every power-up.
 No license to any of this material is granted or implied by its
 presence here.
 
-  82357a_fw.hex              Firmware for the Agilent 82357A USB/GPIB
+  82357a.hex                 Firmware for the Agilent 82357A USB/GPIB
                              interface, Intel HEX, uploaded to it each
                              time it is plugged in.  From Agilent's
                              Windows driver package "Agilent 82357B
@@ -18,7 +18,7 @@ presence here.
                              boot driver, agt82357.sys, uploads, written
                              out as Intel HEX record for record; version
                              "82357A (060418-12:28)".  A later build
-                             than linux-gpib's file of this name,
+                             than linux-gpib's 82357a_fw.hex,
                              "82357A (041012-10:21)", from
                              github.com/fmhess/linux_gpib_firmware,
                              agilent_82357a/, commit 8a5c6c2 (2020-06-09),
@@ -26,12 +26,12 @@ presence here.
                              repository (SHA-256
                              d13cb211635a5b4f8d59f1d71971adc8351d49bb7e679a1c2d7563de000307e3).
                              SHA-256 0837d4be444557f6c92263e53da088258f9e78e3637fd1d30d98e29464d904c3.
-  measat_releaseX1.8.hex     Firmware for the Agilent 82357B USB/GPIB
+  82357b.hex                 Firmware for the Agilent 82357B USB/GPIB
                              interface, Intel HEX, uploaded twice: after
                              the first upload the interface returns
                              still without it.  From the same Windows
                              driver package, likewise.  It is
-                             linux-gpib's file of this name (same
+                             linux-gpib's measat_releaseX1.8.hex (same
                              repository and commit as above, SHA-256
                              2c40213a3d0d8b7d7cc083b155a5ed094e29767214a9b8aa745486f35ef58664)
                              but for two bytes: bMaxPower of its two USB

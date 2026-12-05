@@ -105,9 +105,8 @@ def test_main_load_firmware(
     bus = FakeBus(MODEL_B, ready=False)
     monkeypatch.setattr(adapter_module, "LibusbBus", lambda: bus)
     (firmware / MODEL_B.firmware_name).unlink()
-    monkeypatch.setattr(adapter_module, "FIRMWARE_DIRS", (tmp_path / "absent",))
     assert main(["load-firmware"]) == 1
-    assert "linux-gpib distributes it" in capsys.readouterr().err
+    assert "the package is incomplete" in capsys.readouterr().err
     with pytest.raises(SystemExit):
         main(["load-firmware", "--model", "82357B"])
     with pytest.raises(SystemExit):

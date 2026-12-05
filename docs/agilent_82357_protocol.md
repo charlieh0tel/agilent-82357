@@ -1,8 +1,8 @@
 # Agilent 82357A and 82357B: firmware, hardware model and USB protocol
 
 Source: static analysis of the two firmware images in
-`src/pyvisa_agilent82357/firmware/` (`82357a_fw.hex`, 6547 bytes; and
-`measat_releaseX1.8.hex`, 6908 bytes); adapters were used where marked
+`src/pyvisa_agilent82357/firmware/` (`82357a.hex`, 6547 bytes; and
+`82357b.hex`, 6908 bytes); adapters were used where marked
 S and in "What to check on an adapter".
 
 Each fact carries where it is from and how sure it is:
@@ -487,11 +487,11 @@ Why the 82357B needs its firmware twice.
 - Its 82357B image is this package's code: of 6908 bytes, only the
   bMaxPower of the two configuration descriptors differs, 0xFA (500 mA)
   at 0x0F24 and 0x0F4C where linux-gpib's file has 0x32 (100 mA) (W).
-  The package's measat_releaseX1.8.hex is this image.
+  The package's 82357b.hex is this image.
 - Its 82357A image, "82357A (060418-12:28)", is the package's
-  82357a_fw.hex.  It is a later build than linux-gpib's file of that
-  name, "82357A (041012-10:21)": the same code, moved, but for the abort
-  of a byte going out through the 9914, where the earlier build writes
+  82357a.hex.  It is a later build than linux-gpib's 82357a_fw.hex,
+  "82357A (041012-10:21)": the same code, moved, but for the abort of a
+  byte going out through the 9914, where the earlier build writes
   ton off to the 9914 and this one does not (W; C).  The A addresses
   here are this build's.
 

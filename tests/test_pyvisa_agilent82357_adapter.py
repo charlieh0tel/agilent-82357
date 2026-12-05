@@ -417,22 +417,15 @@ def test_find_adapters_skips_other_products() -> None:
     assert find_adapters(bus=bus) == []
 
 
-def test_firmware_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    named = tmp_path / MODEL_B.firmware_name
-    named.write_text(FIRMWARE)
-    bundled = firmware_path(MODEL_B)
-    assert bundled.name == MODEL_B.firmware_name
-    assert bundled == BUNDLED / MODEL_B.firmware_name
-    monkeypatch.setattr(adapter_module, "_BUNDLED_FIRMWARE", "absent")
-    monkeypatch.setattr(adapter_module, "FIRMWARE_DIRS", (tmp_path / "no", tmp_path))
-    assert firmware_path(MODEL_B) == named
+@pytest.mark.parametrize("model", MODELS)
+def test_firmware_path(model: Model) -> None:
+    assert firmware_path(model) == BUNDLED / model.firmware_name
 
 
-def test_firmware_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_firmware_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(adapter_module, "_BUNDLED_FIRMWARE", "absent")
-    monkeypatch.setattr(adapter_module, "FIRMWARE_DIRS", (tmp_path,))
     bus = FakeBus(MODEL_A, ready=False)
-    with pytest.raises(FirmwareNotFound, match="82357a_fw.hex in https://github.com"):
+    with pytest.raises(FirmwareNotFound, match="82357a.hex: the package is incomplete"):
         one_ready(bus=bus)
     assert bus.adapter.cpucs == []
 
