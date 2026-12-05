@@ -76,7 +76,7 @@ Which pin is which bus line is **U**.
 | idVendor, idProduct, bcdDevice | 0x0957, 0x0107, 0x0000 | 0x0957, 0x0718, 0x0000 |
 | iManufacturer, iProduct, iSerialNumber | 1, 2, 5 | 1, 2, 5 |
 | Device qualifier | none | USB 2.00, 64, 1 configuration |
-| Configurations | 1 (value 1), bus powered, 500 mA | 1 (value 1), bus powered, 100 mA, at each speed |
+| Configurations | 1 (value 1), bus powered, 500 mA | 1 (value 1), bus powered, 500 mA, at each speed |
 | Interface | 0, alternate 0, 3 endpoints, class 0/0/0 | same |
 | Bulk OUT | 0x04, 64 bytes | 0x06, 512 (high speed), 64 (full speed) |
 | Bulk IN | 0x82, 64 bytes | 0x82, 512, 64 |
@@ -484,16 +484,7 @@ Why the 82357B needs its firmware twice.
   result, retry, or touch the EEPROM (W).  So on Windows too the
   82357B's second upload is the driver's next start, when 0x0518
   enumerates again (I).
-- Its 82357B image is this package's code: of 6908 bytes, only the
-  bMaxPower of the two configuration descriptors differs, 0xFA (500 mA)
-  at 0x0F24 and 0x0F4C where linux-gpib's file has 0x32 (100 mA) (W).
-  The package's 82357b.hex is this image.
-- Its 82357A image, "82357A (060418-12:28)", is the package's
-  82357a.hex.  It is a later build than linux-gpib's 82357a_fw.hex,
-  "82357A (041012-10:21)": the same code, moved, but for the abort of a
-  byte going out through the 9914, where the earlier build writes
-  ton off to the 9914 and this one does not (W; C).  The A addresses
-  here are this build's.
+- Its two images are the package's 82357a.hex and 82357b.hex (W).
 
 ## 10. Other findings
 

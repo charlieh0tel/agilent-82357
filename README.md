@@ -80,18 +80,24 @@ opened or resources are listed.
 
 The firmware is not this project's; it is its copyright holder's, the
 adapters' maker.  The package includes the images in Agilent's Windows
-driver 14.2.10005.0: `82357a.hex`, a later build than linux-gpib's
-(<https://github.com/fmhess/linux_gpib_firmware>, `agilent_82357a/`),
-and `82357b.hex`, linux-gpib's but saying 500 mA, not 100 mA, in
-bMaxPower.  Their
-[NOTICE](src/pyvisa_agilent82357/firmware/NOTICE) has the sources and
+driver 14.2.10005.0, `82357a.hex` and `82357b.hex`.  Their
+[NOTICE](src/pyvisa_agilent82357/firmware/NOTICE) has the source and
 checksums.
 
 ## Tried
 
-On an 82357A and an 82357B, with a Keithley 2015 and an R&S SMB100A:
-write, read and query, `read_raw`, `read_stb`, `clear`, timeouts,
-`send_ifc`, triggers, `control_ren`, both adapters at once, boards
+On an 82357A and an 82357B, with these instruments:
+
+- HP 33120A
+- HP 5334B (serial poll only)
+- HP 53132A
+- HP 8753A
+- Keithley 2015
+- R&S SMB100A
+
+Tried: write, read and query, `read_raw`, `read_stb`, `clear`, timeouts,
+`send_ifc`, triggers, `control_ren`, both adapters at once, threads on
+one adapter and on two, two processes uploading firmware at once, boards
 assigned by serial number, and the command.
 
 ## Limits
@@ -102,7 +108,9 @@ assigned by serial number, and the command.
 - `timeout` bounds a whole read or write.  During an infinite wait
   Python takes no Ctrl-C.
 - Threads take turns on an adapter: a call waits for another thread's
-  on the same adapter, not on another.
+  on the same adapter, not on another, except while a session or the
+  resource manager is being opened or closed, or adapters listed.  Two
+  threads' queries to one instrument need a lock of the caller's.
 - One process at a time on an adapter.
 
 ## Protocol

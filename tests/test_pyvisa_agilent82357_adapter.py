@@ -425,7 +425,7 @@ def test_firmware_path(model: Model) -> None:
 def test_firmware_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(adapter_module, "_BUNDLED_FIRMWARE", "absent")
     bus = FakeBus(MODEL_A, ready=False)
-    with pytest.raises(FirmwareNotFound, match="82357a.hex: the package is incomplete"):
+    with pytest.raises(FirmwareNotFound, match="no 82357A firmware at .*82357a.hex"):
         one_ready(bus=bus)
     assert bus.adapter.cpucs == []
 
@@ -622,6 +622,26 @@ def test_the_guard_gives_up(device_file: Path) -> None:
 def test_the_guard_of_a_device_gone(device_file: Path) -> None:
     device_file.unlink()
     with pytest.raises(FileNotFoundError), LibusbBus().guard(USB_DEVICE, 0.0):
+        pass
+
+
+def test_the_guard_of_a_device_leaving_the_bus(
+    device_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def leaving(path: Path, flags: int) -> int:
+        raise OSError(errno.ENODEV, os.strerror(errno.ENODEV), str(path))
+
+    monkeypatch.setattr(os, "open", leaving)
+    with pytest.raises(FileNotFoundError) as raised, LibusbBus().guard(USB_DEVICE, 0.0):
+        pass
+    assert raised.value.errno == errno.ENODEV
+
+
+def test_the_guard_raises_another_error_opening_the_file(
+    device_file: Path,
+) -> None:
+    device_file.chmod(0)
+    with pytest.raises(PermissionError), LibusbBus().guard(USB_DEVICE, 0.0):
         pass
 
 

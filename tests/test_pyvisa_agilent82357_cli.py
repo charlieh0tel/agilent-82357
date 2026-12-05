@@ -106,7 +106,7 @@ def test_main_load_firmware(
     monkeypatch.setattr(adapter_module, "LibusbBus", lambda: bus)
     (firmware / MODEL_B.firmware_name).unlink()
     assert main(["load-firmware"]) == 1
-    assert "the package is incomplete" in capsys.readouterr().err
+    assert "no 82357B firmware at" in capsys.readouterr().err
     with pytest.raises(SystemExit):
         main(["load-firmware", "--model", "82357B"])
     with pytest.raises(SystemExit):

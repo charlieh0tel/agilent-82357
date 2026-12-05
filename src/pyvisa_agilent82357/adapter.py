@@ -39,12 +39,9 @@ USB IDs, vendor 0x0957:
 
 Firmware.  The adapter has none until it is uploaded, at every power-up.
 The files, Intel HEX, are the images in Agilent's Windows driver
-14.2.10005.0: `82357a.hex` (82357A), a later build than linux-gpib's
-`82357a_fw.hex` from the firmware repository above, and `82357b.hex`
-(82357B), linux-gpib's `measat_releaseX1.8.hex` but saying 500 mA, not
-100 mA, in the bMaxPower of its configuration descriptors.  They are
+14.2.10005.0: `82357a.hex` (82357A) and `82357b.hex` (82357B).  They are
 package data, in firmware/ beside this module (its NOTICE has their
-sources and checksums), and are what is uploaded (firmware_path()).
+source and checksums), and are what is uploaded (firmware_path()).
 Both images end below their model's RAM, and their code addresses the CPUCS given
 here: 0x7Fxx registers in the 82357A's, 0xE6xx in the 82357B's.  The
 upload is the EZ-USB download to
@@ -182,6 +179,7 @@ an upload is logged and the adapter waited for all the same, as fxload
 lets a device that has gone pass.
 """
 
+import errno
 import fcntl
 import logging
 import math
@@ -549,8 +547,8 @@ class UsbBus(Protocol):
         self, device: UsbDevice, timeout_s: float
     ) -> AbstractContextManager[None]:
         """Within, no other process that guards the device does.  Raises
-        FileNotFoundError if the device has left the bus, AdapterError if
-        another process holds it past `timeout_s`."""
+        FileNotFoundError if the device has left the bus or is leaving it,
+        AdapterError if another process holds it past `timeout_s`."""
 
 
 def _serial_the_host_keeps(device: Any) -> str | None:
@@ -620,7 +618,14 @@ class LibusbBus:
     @contextmanager
     def guard(self, device: Any, timeout_s: float) -> Iterator[None]:
         path = USB_DEVICE_FILES / f"{device.bus:03d}" / f"{device.address:03d}"
-        descriptor = os.open(path, os.O_RDONLY)
+        try:
+            descriptor = os.open(path, os.O_RDONLY)
+        except OSError as error:
+            # A device leaving the bus can still have its file, which
+            # then fails to open with ENODEV (Linux usbdev_open()).
+            if error.errno == errno.ENODEV:
+                raise FileNotFoundError(errno.ENODEV, error.strerror, path) from error
+            raise
         try:
             deadline = time.monotonic() + timeout_s
             waited = False
@@ -783,9 +788,7 @@ def firmware_path(model: Model) -> Traversable:
     FirmwareNotFound."""
     path = _bundled_firmware() / model.firmware_name
     if not path.is_file():
-        raise FirmwareNotFound(
-            f"no {model.name} firmware at {path}: the package is incomplete"
-        )
+        raise FirmwareNotFound(f"no {model.name} firmware at {path}")
     return path
 
 
