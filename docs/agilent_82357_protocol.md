@@ -13,6 +13,10 @@ Each fact carries where it is from and how sure it is:
   behavior of hardware the firmware only passes through).
 - **S**: seen on an adapter, named by its serial number where it was
   recorded.
+- **W**: from Agilent's Windows driver package "Agilent 82357B Driver
+  Installation" 14.2.10005.0 (82357B-setup.exe, 2007): its INF,
+  agt357.inf, and its boot driver, agt82357.sys, read and disassembled,
+  not run.
 - **U**: unknown.
 
 Addresses are firmware addresses, `A` for the 82357A image and `B` for the
@@ -471,7 +475,20 @@ Why the 82357B needs its firmware twice.
   pass (I).
 - Nothing in the image patches itself, checks a first run or keeps a
   flag across the two runs other than the EEPROM's address (C).
-- What the Keysight driver for Windows does is not known (U).
+- The Windows driver binds its boot driver, agt82357.sys, to the bare
+  IDs, 0957:0007 and 0957:0518, and Microsoft's usbscan.sys to the
+  running ones, 0107 and 0718 (W).  The boot driver holds both
+  firmware images.  At each start of a bare device it reads the device
+  descriptor, picks the image by product ID, and uploads it with vendor
+  request 0xA0: CPUCS 1, the records, CPUCS 0.  It does not check the
+  result, retry, or touch the EEPROM (W).  So on Windows too the
+  82357B's second upload is the driver's next start, when 0x0518
+  enumerates again (I).
+- Its 82357B image is this package's code: of 6908 bytes, only the
+  bMaxPower of the two configuration descriptors differs, 0xFA (500 mA)
+  at 0x0F24 and 0x0F4C where linux-gpib's file has 0x32 (100 mA) (W).
+  Its 82357A image is another build than 82357a_fw.hex, which says 500
+  mA too (W; C for the file).
 
 ## 10. Other findings
 
