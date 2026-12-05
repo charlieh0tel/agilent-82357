@@ -9,9 +9,11 @@ serial polls each primary address but the adapter's own: an instrument
 that answers is there.  An instrument that does not do serial polls
 (IEEE 488.1 SR0) is not found, a poll ends a request for service, and
 an instrument may answer at more than one address (the HP 8753A also at
-its address XOR 1, which passes through to its own bus).  The adapter's USB side
-and protocol are adapter, whose docstring has the sources and what was
-tried on the adapters.
+its address XOR 1, which passes through to its own bus).  Unless told
+not to, `scan` then asks each that answered for its IEEE 488.2
+identification, `*IDN?`, which an instrument older than 488.2 may take
+as an error.  The adapter's USB side and protocol are adapter, whose
+docstring has the sources and what was tried on the adapters.
 """
 
 import argparse
@@ -43,6 +45,10 @@ _BOARD = 0
 # How long `scan` waits for each address's status byte unless told, in
 # seconds: an instrument answers a serial poll in milliseconds.
 _SCAN_TIMEOUT_S = 0.2
+# What `scan` asks each instrument it finds, and how long it waits for
+# the answer, in seconds.
+_IDENTIFY = "*IDN?"
+_IDENTIFY_TIMEOUT_S = 1.0
 
 
 def _find(args: argparse.Namespace) -> int:
@@ -137,7 +143,15 @@ def _scan(args: argparse.Namespace) -> int:
             finally:
                 resource.close()
             found += 1
-            print(f"{where} address {address}: status byte 0x{status:02X}")
+            line = f"{where} address {address}: status byte 0x{status:02X}"
+            if args.identify:
+                try:
+                    line += ", " + _ask(
+                        manager, board, address, _IDENTIFY, _IDENTIFY_TIMEOUT_S
+                    )
+                except _Unanswered as error:
+                    line += f", {error}"
+            print(line)
     finally:
         manager.close()
     if not found:
@@ -217,8 +231,8 @@ def main(argv: list[str] | None = None) -> int:
         "scan",
         help="serial poll every primary address but the adapter's own, through"
         " the pyvisa backend, and print each that answers, with its status"
-        " byte; uploads firmware to every adapter without it, resets the bus"
-        " (IFC)",
+        f" byte and its answer to {_IDENTIFY}; uploads firmware to every"
+        " adapter without it, resets the bus (IFC)",
     )
     _add_which(verb)
     verb.add_argument(
@@ -227,6 +241,13 @@ def main(argv: list[str] | None = None) -> int:
         default=_SCAN_TIMEOUT_S,
         metavar="S",
         help=f"for each address; default {_SCAN_TIMEOUT_S:g}",
+    )
+    verb.add_argument(
+        "--identify",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=f"ask each instrument found {_IDENTIFY}, in"
+        f" {_IDENTIFY_TIMEOUT_S:g} s (default)",
     )
     verb.set_defaults(act=_scan)
     verb = verbs.add_parser(
