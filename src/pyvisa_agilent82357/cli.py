@@ -148,30 +148,47 @@ def _scan(args: argparse.Namespace) -> int:
     return 0 if found else 1
 
 
+class _Unanswered(Exception):
+    """A command no instrument took (no listener at the address) or that
+    was not answered in time; the text says which."""
+
+
+def _ask(
+    manager: pyvisa.ResourceManager,
+    board: int,
+    address: int,
+    command: str,
+    timeout_s: float,
+) -> str:
+    """The answer to `command` of the instrument at `address`, stripped.
+    Raises _Unanswered on a timeout."""
+    resource = manager.open_resource(
+        f"GPIB{board}::{address}::INSTR",
+        timeout=timeout_s * MS_PER_S,
+        write_termination="",
+    )
+    assert isinstance(resource, GPIBInstrument)
+    # A command nobody takes is a timeout too: no listener at the address.
+    said = "taken"
+    try:
+        resource.write(command)
+        said = "answered"
+        return resource.read().strip()
+    except pyvisa.errors.VisaIOError as error:
+        if error.error_code != StatusCode.error_timeout:
+            raise
+        raise _Unanswered(f"{command!r} not {said} in {timeout_s:g} s") from error
+    finally:
+        resource.close()
+
+
 def _query(args: argparse.Namespace) -> int:
     manager, board, where = _which(args)
     try:
-        resource = manager.open_resource(
-            f"GPIB{board}::{args.address}::INSTR",
-            timeout=args.timeout * MS_PER_S,
-            write_termination="",
-        )
-        assert isinstance(resource, GPIBInstrument)
-        # A command nobody takes is a timeout too: no listener at the address.
-        said = "taken"
-        try:
-            resource.write(args.command)
-            said = "answered"
-            print(resource.read().strip())
-        except pyvisa.errors.VisaIOError as error:
-            if error.error_code != StatusCode.error_timeout:
-                raise
-            print(
-                f"{where} address {args.address}: {args.command!r}"
-                f" not {said} in {args.timeout:g} s",
-                file=sys.stderr,
-            )
-            return 1
+        print(_ask(manager, board, args.address, args.command, args.timeout))
+    except _Unanswered as error:
+        print(f"{where} address {args.address}: {error}", file=sys.stderr)
+        return 1
     finally:
         manager.close()
     return 0
