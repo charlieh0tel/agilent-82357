@@ -1134,17 +1134,18 @@ class Held:
 
 
 class Caller(threading.Thread):
-    """Calls `act` in a thread of its own, keeping what it raises."""
+    """Calls `act` in a thread of its own, keeping whatever it raises, for
+    the test to check."""
 
     def __init__(self, act: Callable[[], object]) -> None:
         super().__init__()
         self.act = act
-        self.raised: VisaIOError | None = None
+        self.raised: Exception | None = None
 
     def run(self) -> None:
         try:
             self.act()
-        except VisaIOError as error:
+        except Exception as error:  # noqa: BLE001 - kept for the test to check
             self.raised = error
 
     def held_up(self) -> bool:
@@ -1177,6 +1178,7 @@ def test_a_call_waits_for_another_threads_on_the_board(
     assert other.heard == []
     held.go.set()
     assert all(write.ended() for write in writes)
+    assert [write.raised for write in writes] == [None, None]
     assert usb.instruments[ADDRESS].heard == [b"FIRST"]
     assert other.heard == [b"2"]
 
@@ -1199,6 +1201,7 @@ def test_a_call_on_another_board_goes_on(usb: FakeBus) -> None:
         held.go.set()
         assert ended
         assert writes[0].ended()
+        assert [write.raised for write in writes] == [None, None]
         assert other.heard == [b"OTHER"]
 
 
@@ -1234,6 +1237,6 @@ def test_a_call_waiting_on_a_session_closed_meanwhile_fails(
         assert write.held_up()
         library.close(session)
     assert write.ended()
-    assert write.raised is not None
+    assert isinstance(write.raised, VisaIOError)
     assert write.raised.error_code == StatusCode.error_invalid_object
     assert usb.instruments[ADDRESS].heard == []
