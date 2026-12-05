@@ -86,19 +86,21 @@ checksums.
 
 ## Tried
 
-On an 82357A and an 82357B, with these instruments:
+| Instrument | Adapter | Address | Tried |
+|---|---|---|---|
+| HP 33120A | 82357B | 10 | write, query, `clear`, serial poll, queries in a thread while the 82357A was busy |
+| HP 5334B | 82357A | 10 | write, read, `read_raw`, query, `read_stb`, `clear`, read timeouts |
+| HP 53132A | 82357A | 3 | query, `read_stb`, queries in a thread beside the 8753A and beside the 5334B |
+| HP 8753A | 82357A | 16 | query, serial poll, queries in a thread beside the 53132A |
+| Keithley 2015 | 82357A | 22 | write, read, query, `read_raw` to EOI and in 8-byte chunks, `read_stb`, `clear`, a read timeout, about 95 queries a second, `send_ifc`, `assert_trigger`, group execute trigger, `control_ren`, a 17 kB read |
+| Keithley 2015 | 82357B | 22 | the same but the 17 kB read; `control_ren` seen at the front panel |
+| R&S SMB100A | 82357A | 28 | write, query, `clear` |
+| R&S SMB100A | 82357B | 28 | write, query, `clear`, `read_stb`, `control_ren`, a read timeout |
 
-- HP 33120A
-- HP 5334B (serial poll only)
-- HP 53132A
-- HP 8753A
-- Keithley 2015
-- R&S SMB100A
-
-Tried: write, read and query, `read_raw`, `read_stb`, `clear`, timeouts,
-`send_ifc`, triggers, `control_ren`, both adapters at once, threads on
-one adapter and on two, two processes uploading firmware at once, boards
-assigned by serial number, and the command.
+Also: both adapters at once, from one process and from threads; two
+instruments on one bus; resources closed and opened again; boards
+assigned by serial number; two processes uploading firmware at once;
+the command's `find`, `load-firmware`, `scan` and `query`.
 
 ## Limits
 
