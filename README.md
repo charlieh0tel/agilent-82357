@@ -99,7 +99,9 @@ assigned by serial number, and the command.
 - `list_resources()` lists boards (`GPIB<n>::INTFC`), not instruments.
 - `timeout` bounds a whole read or write.  During an infinite wait
   Python takes no Ctrl-C.
-- One thread at a time.
+- Threads take turns: a call waits for another thread's, on any
+  adapter.
+- One process at a time on an adapter.
 
 ## Protocol
 

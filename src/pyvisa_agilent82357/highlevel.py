@@ -17,8 +17,9 @@ REM on after a query, off after control_ren(address_gtl), off after REN
 was released and on again after it was asserted, staying on across a
 resource closed and opened again, and off with no beep when the manager
 closed.  An R&S SMB100A at address 28 on the 82357B was used too.  On
-the 82357A, an HP 53132A and an HP 8753A on one bus; a second process's
-open of the adapter while the first had it: USBError, errno EBUSY.
+the 82357A, an HP 53132A and an HP 8753A on one bus, each queried from a
+thread of its own at once; a second process's open of the adapter while
+the first had it: USBError, errno EBUSY.
 
 Boards.  The board number names an adapter.
 
@@ -62,7 +63,11 @@ manager, or pyvisa's close failed part-way), a weakref.finalize on the
 library does the same when the library is collected and at exit.  It is a
 finalize and not an atexit function because it holds no reference to the
 library, so a library dropped earlier is shut down then, and it runs once.
-One thread at a time.
+
+Threads.  A lock of the library's makes each call wait for the one going
+on, on whichever board: a long read on one adapter holds up every other.
+A query is two calls, a write and a read; another thread's calls between
+them are fine, because the read addresses its instrument again.
 
 A process killed outright runs none of that: SIGKILL, and SIGTERM where
 the program has no handler for it (Python's default ends the process with
@@ -141,12 +146,14 @@ states other than REN, VI_ATTR_GPIB_READDR_EN and VI_ATTR_GPIB_UNADDR_EN
 import logging
 import os
 import re
+import threading
 from collections.abc import Callable, Iterable
 from contextlib import ExitStack
 from dataclasses import dataclass
+from functools import wraps
 from importlib.metadata import version
 from itertools import count
-from typing import Any, NoReturn, TypeVar
+from typing import Any, Concatenate, NoReturn, ParamSpec, TypeVar
 from weakref import finalize
 
 import usb.core
@@ -211,6 +218,7 @@ IMMEDIATE_TIMEOUT_MS = 1
 _MAX_CHARACTER = 0xFF
 
 _T = TypeVar("_T")
+_P = ParamSpec("_P")
 
 # The REN modes that assert REN, release it, send local lockout, address
 # the instrument to listen, and send it go to local.
@@ -658,6 +666,21 @@ class _InterfaceSession(_Session):
         return _REN_OF_INTERFACE
 
 
+def _locked(
+    method: Callable[Concatenate["Agilent82357Library", _P], _T],
+) -> Callable[Concatenate["Agilent82357Library", _P], _T]:
+    """The library's method, called holding its lock."""
+
+    @wraps(method)
+    def locked(
+        self: "Agilent82357Library", /, *args: _P.args, **kwargs: _P.kwargs
+    ) -> _T:
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return locked
+
+
 class Agilent82357Library(VisaLibraryBase):
     """pyvisa's library for the adapters; the module docstring describes
     it.  The library path is the boards' assignment (parse_boards())."""
@@ -691,6 +714,8 @@ class Agilent82357Library(VisaLibraryBase):
         self._sessions: dict[int, _Session] = {}
         self._managers: set[int] = set()
         self._handles = count(1)
+        # Held through each call that uses the boards or the sessions.
+        self._lock = threading.RLock()
 
     def _fail(
         self,
@@ -708,6 +733,7 @@ class Agilent82357Library(VisaLibraryBase):
             raise
         raise AssertionError(f"{status!r} is not an error status")
 
+    @_locked
     def _on(self, session: int, act: Callable[[_Session], _T]) -> _T:
         """What `act` returns of the session's object.  A refusal, and a
         transfer that timed out, is recorded and raised as pyvisa's
@@ -783,6 +809,7 @@ class Agilent82357Library(VisaLibraryBase):
         board = self._boards[number] = _Board(number, found, link)
         return board
 
+    @_locked
     def open_default_resource_manager(self) -> tuple[VISARMSession, StatusCode]:
         handle = VISARMSession(next(self._handles))
         self._managers.add(handle)
@@ -792,6 +819,7 @@ class Agilent82357Library(VisaLibraryBase):
         if session not in self._managers:
             self._fail(session, StatusCode.error_invalid_object, "no such manager")
 
+    @_locked
     def open(
         self,
         session: VISARMSession,
@@ -876,6 +904,7 @@ class Agilent82357Library(VisaLibraryBase):
         if board.reading == handle:
             board.reading = None
 
+    @_locked
     def close(
         self, session: VISASession | VISAEventContext | VISARMSession
     ) -> StatusCode:
@@ -896,6 +925,7 @@ class Agilent82357Library(VisaLibraryBase):
             self._fail(session, StatusCode.error_invalid_object, "no such session")
         return self.handle_return_value(session, StatusCode.success)
 
+    @_locked
     def list_resources(
         self, session: VISARMSession, query: str = "?*::INSTR"
     ) -> tuple[str, ...]:
