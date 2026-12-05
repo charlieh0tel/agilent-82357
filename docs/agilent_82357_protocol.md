@@ -2,7 +2,8 @@
 
 Source: static analysis of the two firmware images in
 `src/pyvisa_agilent82357/firmware/` (`82357a_fw.hex`, 6554 bytes; and
-`measat_releaseX1.8.hex`, 6908 bytes).  No adapter was used.
+`measat_releaseX1.8.hex`, 6908 bytes); adapters were used where marked
+S and in "What to check on an adapter".
 
 Each fact carries where it is from and how sure it is:
 
@@ -10,6 +11,8 @@ Each fact carries where it is from and how sure it is:
 - **I**: inferred from the code; the reasoning is stated.
 - **L**: still from the linux-gpib `agilent_82357a` driver (names, or
   behavior of hardware the firmware only passes through).
+- **S**: seen on an adapter, named by its serial number where it was
+  recorded.
 - **U**: unknown.
 
 Addresses are firmware addresses, `A` for the 82357A image and `B` for the
@@ -423,30 +426,52 @@ address tables and the GPIF waveforms are the same (C).  Differences:
 | Start-up | always sets RENUM and reconnects | skips that if RENUM is set |
 | Version string | "82357A (041012-10:21)" | "82357B ()" |
 
-Why the 82357B needs its firmware twice (**I**, and seen on one: its
-EEPROM read back through registers 0x0F and 0x10 holds the FX2 header
-0xC0 and 7 more bytes at 0 to 7, 0x00 at 8, 0x55 at 9, a 10-character
-serial number at 10 to 19, 0xAA at 20; the first upload came back as
-0x0518 and the second as 0x0718):
+Why the 82357B needs its firmware twice.
 
-- The first thing either firmware does is read ONE byte from the EEPROM
-  at whatever address the chip's boot loader left, and require 0x55 or
-  0xFF (C: B 0x100C-0x101F).
-- If it is neither, the 82357B firmware sets the EEPROM address to 9,
-  disconnects and reconnects without RENUM, and stops (C: B
-  0x1884-0x18A6).  The host then sees the adapter return with its boot
-  identity (0x0518) at a new address: exactly the reported behavior.
-- A second upload starts the firmware with the EEPROM address at 9, the
-  serial-number marker; if that byte is 0x55 (or 0xFF) the check passes
-  and the adapter renumerates as 0x0718.
-- The FX boot loader's header is 9 bytes (FX manual, table 5-7: 0xB4, 6
-  ID bytes, a configuration byte, a reserved byte) and the FX2's is 8
-  (FX2 manual, table 3-4).  If each boot loader leaves the address after
-  its header, the same firmware check reads EEPROM[9] on the 82357A and
-  EEPROM[8] on the 82357B.  This would explain one upload for the A and
-  two for the B, but how far each boot loader reads is not in the code.
+- Step 1 of start-up reads the EEPROM at its current address, which
+  nothing in the firmware sets before it: where the chip's boot loader
+  left it.  Step 2 and the failure state set it to 9 (C: B
+  0x100C-0x101F, 0x105F, 0x1884-0x18A6).
+- The EEPROM of 82357B MY64433027, read through registers 0x0F and 0x10:
+  the FX2 header 0xC0 and 7 more bytes at 0 to 7 (vendor 0x0957, product
+  0x0518), 0x00 at 8, 0x55 at 9, the serial number "MY64433027" at 10 to
+  19, 0xAA at 20, 0xFF at 21 to 23 (S).
+- At plug-in the address is 8 (S, MY64433027): a stub's current-address
+  read of 16 bytes returned bytes 8 to 23.  That is after the FX2's
+  8-byte header (FX2 manual, table 3-4), so step 1 reads 0x00 and fails.
+- The failure state leaves the address at 9, so the next upload passes
+  step 1: an 82357B comes back as 0x0518 after its first upload and as
+  0x0718 after its second (S on one, serial not recorded; linux-gpib's
+  firmware README).
+- With the address at 9 before the firmware runs, one upload is enough
+  (S, MY64433027, each run from plug-in): a stub's random read of byte 8
+  left the address at 9, and the adapter came back as 0x0718 after one
+  firmware upload and one re-enumeration.  The same with byte 7 (address
+  left at 8): it came back as 0x0518.
+- The stubs: 8051 code uploaded to RAM at 0x0000 by the chip's own
+  firmware-load request, as the firmware is (the EZ-USB download that
+  adapter.py's docstring describes), and started by releasing the CPU.
+  They drive the FX2's I2C controller, I2CS (0xE678) and I2DAT (0xE679),
+  as the FX2 manual's I2C chapter says, at the EEPROM's device address
+  0xA0 (section 1).  The random read writes 0xA0 and the byte's address,
+  then a repeated start, 0xA1 and one byte read: no byte is written to
+  the EEPROM.  The current-address read sends 0xA1 alone.  Each stub
+  stores what it read at 0x3F00, beyond the firmware's image, and loops;
+  the host holds the CPU (CPUCS 1) and reads it back with the same
+  request, device to host.  After the random read, the firmware was
+  uploaded as usual.
+- The FX's header is 9 bytes (FX manual, table 5-7: 0xB4, 6 ID bytes, a
+  configuration byte, a reserved byte).  If its boot loader likewise
+  leaves the address after its header, step 1 on the 82357A reads byte
+  9, the marker, and passes, which would be why it needs one upload (I;
+  not tried).
+- The failure state is the same in both images (C: A 0x1816-0x1838; B
+  0x1884-0x18A6).  After step 2 the address is 20; an upload without a
+  power cycle then fails step 1, and the failure state makes the next one
+  pass (I).
 - Nothing in the image patches itself, checks a first run or keeps a
-  flag across the two runs other than the EEPROM's address pointer.
+  flag across the two runs other than the EEPROM's address (C).
+- What the Keysight driver for Windows does is not known (U).
 
 ## 10. Other findings
 
@@ -482,7 +507,7 @@ serial number at 10 to 19, 0xAA at 20; the first upload came back as
 8. 82357B: read register 0x10 repeatedly after writing register 0x0F = 0
    to dump the EEPROM; bytes 7, 8 and 9 settle section 9.  Do not write
    register 0x10.
-   Done on one 82357B: section 9.
+   Done on 82357B MY64433027: section 9.
 9. 82357B after the first upload: FAIL LED on, READY off.
 10. 82357B: a write of 1 or 2 bytes followed at once by another bulk OUT
     packet: whether that packet is lost.
@@ -496,3 +521,5 @@ serial number at 10 to 19, 0xAA at 20; the first upload came back as
 16. Seen on both: SET_CONFIGURATION sent to an adapter already configured
     leaves bulk commands unanswered (the control endpoint still answers);
     whether a data toggle is the cause is not established.
+17. 82357A: the EEPROM's address at plug-in, by a stub's current-address
+    read as in section 9 (9 expected).
