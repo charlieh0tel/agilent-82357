@@ -1,7 +1,7 @@
 # Agilent 82357A and 82357B: firmware, hardware model and USB protocol
 
 Source: static analysis of the two firmware images in
-`src/pyvisa_agilent82357/firmware/` (`82357a_fw.hex`, 6554 bytes; and
+`src/pyvisa_agilent82357/firmware/` (`82357a_fw.hex`, 6547 bytes; and
 `measat_releaseX1.8.hex`, 6908 bytes); adapters were used where marked
 S and in "What to check on an adapter".
 
@@ -36,17 +36,17 @@ they were not checked against a chip.
 | Microcontroller | EZ-USB FX (CY7C646xx): registers at 0x78xx (GPIF, FIFOs, DMA, ports D and E) and 0x7Fxx, CPUCS 0x7F92 | EZ-USB FX2: registers at 0xE6xx, CPUCS 0xE600 | C: A 0x1184-0x1222, 0x1401-0x146B; B 0x0E0B-0x0EE3, 0x145D-0x14AD |
 | FX2 variant | - | code reads GPCR2 (0xE50D) bit 4 as the FX2LP firmware framework does | C: B 0x1A93; I for the variant |
 | CPU clock | as booted; delays double when CPUCS bit 3 is set | set to 48 MHz, CLKOUT off | C: A 0x148F; B 0x1028-0x1034 |
-| GPIB controller access | GPIF single-byte read and write, GPIFADRL = register number | same | C: A 0x183A, 0x18DE; B 0x18A8, 0x18C9 |
+| GPIB controller access | GPIF single-byte read and write, GPIFADRL = register number | same | C: A 0x1833, 0x18D7; B 0x18A8, 0x18C9 |
 | GPIB controller type | a TMS9914: 8 registers; reg 3 written with auxiliary commands 0x08 (feoi), 0x09/0x89 (lon), 0x0A/0x8A (ton), 0x0B (gts), 0x0C (tca); reg 0/1 read as interrupt status with BO at reg 0 bit 4; reg 7 is data | same | C for the use; I for the chip |
-| Controller interrupt | INT0#, level sensed; the handler sets a flag and masks INT0 | same | C: A 0x1A6D, 0x11F8; B 0x1AC9, 0x0EB9 |
+| Controller interrupt | INT0#, level sensed; the handler sets a flag and masks INT0 | same | C: A 0x1A66, 0x11F8; B 0x1AC9, 0x0EB9 |
 | Fast data path | GPIF FIFO transactions, 4 waveforms of 32 bytes copied to the GPIF at start | same waveform bytes | C: A table 0x1223-0x12A2; B table 0x1263-0x12E2 (identical) |
-| End (EOI) detection in a read | GPIF waveform interrupt (INT4), from a GINT state of the FIFO read waveform | same | C: A 0x1A0F; B 0x0046; I that the tested RDY input is EOI |
-| Serial EEPROM | I2C, device address 0xA0/0xA1, 1 address byte | same | C: A 0x16AE, 0x185C; B 0x10CC, 0x18E9 |
-| LEDs | port C bits 7 (ACCESS) and 6 (READY) active low, bit 5 (FAIL) active high | same | C: A 0x1965, 0x197C; B 0x1A41, 0x1A4D; L for which LED is which |
+| End (EOI) detection in a read | GPIF waveform interrupt (INT4), from a GINT state of the FIFO read waveform | same | C: A 0x1A08; B 0x0046; I that the tested RDY input is EOI |
+| Serial EEPROM | I2C, device address 0xA0/0xA1, 1 address byte | same | C: A 0x16A7, 0x1855; B 0x10CC, 0x18E9 |
+| LEDs | port C bits 7 (ACCESS) and 6 (READY) active low, bit 5 (FAIL) active high | same | C: A 0x195E, 0x1975; B 0x1A41, 0x1A4D; L for which LED is which |
 | Port D bits 0-2 | hardware control register bits 0-2 | same | C: A 0x0E3D; B 0x09A1; L for the names (9914 reset released, system controller, no parallel poll) |
-| Port D bit 6 | high during every single-byte 9914 write and interrupt service | same | C: A 0x183D, 0x12A8; B 0x18AB, 0x12E5; U what it drives |
+| Port D bit 6 | high during every single-byte 9914 write and interrupt service | same | C: A 0x1836, 0x12A8; B 0x18AB, 0x12E5; U what it drives |
 | Port D bits 3, 5, 7 | start-up: bit 7 low, bit 5 pulsed 242 times then left as before, bit 3 set | start-up: bit 7 low, bit 5 set, 500 ms, bit 3 set | C: A 0x1394-0x13FE; B 0x0EE4-0x0EFD; I a supply soft start; L names these 5 V output, oscillator and CPLD supply |
-| Port A bit 0 (A), bit 2 (B) | low while the data-out register or the bus status register is accessed, and while a byte goes out through the 9914 | same | C: A 0x19BB; B 0x1A88; U what it drives |
+| Port A bit 0 (A), bit 2 (B) | low while the data-out register or the bus status register is accessed, and while a byte goes out through the 9914 | same | C: A 0x19B4; B 0x1A88; U what it drives |
 
 GPIF waveforms (I, decoded per the FX manual's waveform descriptor
 format; WFSELECT = 0x1B selects them):
@@ -82,7 +82,7 @@ Which pin is which bus line is **U**.
 | Bulk IN | 0x82, 64 bytes | 0x82, 512, 64 |
 | Interrupt IN | 0x86, 8 bytes, interval 1 | 0x88, 8 bytes, interval 1 |
 | String 1 | "Agilent Technologies, Inc." | same |
-| String 2 | "82357A (041012-10:21)" | "82357B ()" |
+| String 2 | "82357A (060418-12:28)" | "82357B ()" |
 | Strings 3, 4 | not strings (4 and 2 byte descriptors) | "HIGHSPEED", "FULLSPEED" (iConfiguration) |
 | String 5 | serial number, "US12345678" until replaced from the EEPROM | same |
 
@@ -99,8 +99,8 @@ in the high-speed and USB-reset interrupts (C: B 0x175B, 0x17BC).
 | 3 | 82357A: USBCS DISCON and RENUM set, about 1.5 s wait (3 s if CPUCS bit 3), interrupts cleared, reconnect.  82357B: the same unless RENUM is already set, in which case it stays connected. | C: A 0x146C-0x14BC; B 0x1098-0x10AA, 0x178D-0x17BB; I for the times (delay loop counts, not timed) |
 | 4 | Until the first SETUP packet arrives the reconnect is repeated every 50000 passes of a wait loop. | C: A 0x1070-0x10A3; B 0x15CD-0x1600 |
 | 5 | Bus-side supplies are started (port D), the 9914 reset bit is released by the firmware (port D bit 0 set), and the command loop runs. | C: A 0x10A5-0x10C5; B 0x1602-0x160D |
-| Failure state | FAIL LED on, READY and ACCESS off; EEPROM address set to 9; disconnect and reconnect WITHOUT RENUM (so the chip's own boot identity enumerates again); then nothing but suspend handling.  No command is ever taken. | C: A 0x1816-0x1838; B 0x1884-0x18A6 |
-| Suspend | The suspend interrupt sets the abort flag; ports are parked and the CPU idles; on resume all of the firmware's state is initialized again (9914 held in reset, registers at defaults). | C: A 0x17CB, 0x19CE, 0x1558; B 0x199B, 0x1A15, 0x140C |
+| Failure state | FAIL LED on, READY and ACCESS off; EEPROM address set to 9; disconnect and reconnect WITHOUT RENUM (so the chip's own boot identity enumerates again); then nothing but suspend handling.  No command is ever taken. | C: A 0x180F-0x1831; B 0x1884-0x18A6 |
+| Suspend | The suspend interrupt sets the abort flag; ports are parked and the CPU idles; on resume all of the firmware's state is initialized again (9914 held in reset, registers at defaults). | C: A 0x17C4, 0x19C7, 0x1558; B 0x199B, 0x1A15, 0x140C |
 
 ### Control requests
 
@@ -108,7 +108,7 @@ Standard requests handled: GET_STATUS, CLEAR_FEATURE, SET_FEATURE,
 GET_DESCRIPTOR, GET/SET_CONFIGURATION, GET/SET_INTERFACE (the values of
 the last two pairs are stored and returned, nothing else).  Anything else
 stalls endpoint 0 AND sets bit 7 of the interrupt packet's first byte
-(C: A 0x0A6B-0x0D75, 0x1993; B 0x0363-0x057E, 0x0016).
+(C: A 0x0A6B-0x0D75, 0x198C; B 0x0363-0x057E, 0x0016).
 
 Vendor request: bmRequestType 0xC0, bRequest 0x04, selected by the low
 byte of wValue.  Any other bmRequestType with bRequest 4 stalls.  The
@@ -128,7 +128,7 @@ State byte: bit 0 = the last read or write has finished (set at the end
 of every read and write, cleared by reading the status and by the arrival
 of any bulk OUT packet); bit 1 = it was a read.  Flags: the transfer flags
 of section 5.  Count: bytes transferred so far, valid for reads and
-writes.  (C: A 0x0CEC-0x0D0F, 0x17A3, 0x09CC; B 0x0543-0x0565, 0x1952,
+writes.  (C: A 0x0CEC-0x0D0F, 0x179C, 0x09CC; B 0x0543-0x0565, 0x1952,
 0x1ABB.)
 
 ## 3. Bulk commands
@@ -181,13 +181,13 @@ is checked.  (C: A 0x0180-0x0235; B 0x00D0-0x00ED, 0x11B8-0x1262.)
 | 0x04 | 9914 address register; value kept as the adapter's own address | the kept value | C: A 0x0E80, 0x01E4; B 0x09FC, 0x1225 |
 | 0x05, 0x06 | 9914 serial poll, parallel poll | 9914 (0x06: command pass through) | C |
 | 0x07 | 9914 data out | 9914 data in | C |
-| 0x08 | sends the value as one bus byte through the 9914 and waits for its byte-out interrupt; error 5 if an abort arrives first | raw GPIF read at address 8 | C: A 0x0DD9, 0x15A7; B 0x093D, 0x14F8 |
+| 0x08 | sends the value as one bus byte through the 9914 and waits for its byte-out interrupt; error 5 if an abort arrives first | raw GPIF read at address 8 | C: A 0x0DD9, 0x15E9; B 0x093D, 0x14F8 |
 | 0x09 | stored | the stored value | C: A 0x0E37; B 0x099B; U purpose |
 | 0x0A | hardware control: bits 0-2 to port D bits 0-2; other bits ignored | all 8 bits of port D | C: A 0x0E3D, 0x01CD; B 0x09A1, 0x1207 |
 | 0x0B | LEDs: bit 0 = 1 the firmware drives them (READY on, ACCESS on activity); bit 0 = 0: bit 7 ACCESS, bit 6 READY, bit 5 FAIL, 1 = on | port C bits 7-5 as driven (bits 7 and 6 inverted with respect to the write) | C: A 0x0E4D, 0x01D5; B 0x09C9, 0x120C |
 | 0x0C | value 1: accepted, nothing done; any other value: error 2 | raw GPIF read | C: A 0x0DFE; B 0x0962 |
 | 0x0D | protocol control: bit 0 = send an interrupt packet when a write ends; bit 1 = bit 4 of every interrupt packet's first byte | the written value | C: A 0x0E0A; B 0x096E; U purpose of bit 1 |
-| 0x0E | T1 count of the fast-talker waveform (default 0x1C); any value is taken | the written value | C: A 0x0E2E, 0x1A41; B 0x0992, 0x1AC2 |
+| 0x0E | T1 count of the fast-talker waveform (default 0x1C); any value is taken | the written value | C: A 0x0E2E, 0x1A3A; B 0x0992, 0x1AC2 |
 | 0x0F | 82357A: passed to GPIF address 0x0F. 82357B: sets the EEPROM address (and its I2C address pointer) | 82357A: raw. 82357B: error 8 | C: B 0x09B0, 0x1214 |
 | 0x10 | 82357A: passed to GPIF address 0x10. 82357B: WRITES the value to the EEPROM at the address last set | 82357A: raw. 82357B: the next EEPROM byte (sequential read) | C: B 0x09BA, 0x1219 |
 | 0x7E | write only: 0xFF does nothing; else sends the value + 0x60 as a bus byte (a secondary address), as register 0x08 does | error 3 | C: A 0x0DE6; B 0x094A |
@@ -241,7 +241,7 @@ Sequence (C: A 0x0238-0x05E9; B 0x00F0-0x01A1, 0x0723-0x08A7,
 5. A byte sent through the 9914 waits for the byte-out interrupt with no
    timeout of the firmware's; only an abort ends the wait.  The wait is
    on INT0, so interrupt mask 0 must have the byte-out bit (0x10) set or
-   no such byte ever completes (C: A 0x15C9-0x15D7, 0x12E0-0x12E5;
+   no such byte ever completes (C: A 0x160B-0x1619, 0x12E0-0x12E5;
    B 0x151A-0x1529, 0x1319-0x131E; I that the 9914 gates its interrupt
    pin by the mask, per its data manual).  This covers register 0x08,
    every addressing sequence, and the first and last byte of a write.
@@ -303,12 +303,12 @@ Packets are 8 bytes.  There is one packet buffer; nothing queues.
 
 | Byte | Meaning | Source |
 |---|---|---|
-| 0 bit 0 | the 9914 raised its interrupt | C: A 0x12F5-0x130E, 0x18BF; B 0x132E-0x134D, 0x185F |
+| 0 bit 0 | the 9914 raised its interrupt | C: A 0x12F5-0x130E, 0x18B8; B 0x132E-0x134D, 0x185F |
 | 0 bit 1 | a write ended (only with protocol control bit 0) | C: A 0x05E0; B 0x157D |
 | 0 bit 2 | never set | C |
 | 0 bit 4 | copy of protocol control bit 1 | C: A 0x0E0A-0x0E2B; B 0x096E-0x098E |
-| 0 bit 7 | invalid bulk command, or a stalled control request | C: A 0x09D1, 0x1993; B 0x02B1, 0x0016 |
-| 1 | write-end packet: the transfer flags (section 5) | C: A 0x1778; B 0x16F6 |
+| 0 bit 7 | invalid bulk command, or a stalled control request | C: A 0x09D1, 0x198C; B 0x02B1, 0x0016 |
+| 1 | write-end packet: the transfer flags (section 5) | C: A 0x1771; B 0x16F6 |
 | 2-5 | write-end packet: bytes written, least significant first | C |
 | 6, 7 | 0xFF or 0xFE, written once at start-up | C: A 0x14D1-0x14E2; B 0x1617-0x1630; U meaning |
 
@@ -324,7 +324,7 @@ When packets are sent:
   endpoint: a packet with byte 0 = 0x01 is sent without reading or
   masking the status (dropped if the previous packet is untaken); the
   status registers are read, and INT0 enabled again, at the next pass of
-  the command loop.  (C: A 0x18BF, 0x19A8; B 0x185F, 0x19DC.)
+  the command loop.  (C: A 0x18B8, 0x19A1; B 0x185F, 0x19DC.)
 - Write end: the firmware waits for the previous packet to be taken
   (an abort ends the wait), then sends byte 0 = 0x02, or 0x03 if a 9914
   interrupt is pending.  (C: A 0x05D0-0x05E9; B 0x1571-0x1583.)
@@ -386,7 +386,7 @@ Abort request (section 2) sets a flag the transfer loops poll
 
 | Situation | What the firmware does | Source |
 |---|---|---|
-| byte going out through the 9914 | auxiliary command 0x0A (ton off) written straight to the 9914, the firmware's talker flag left as it was; byte counted as not sent | C: A 0x15D7-0x15E6; B 0x1529-0x1538 |
+| byte going out through the 9914 | 82357A: byte counted as not sent, the 9914 left as it was.  82357B: the same, after auxiliary command 0x0A (ton off) is written straight to the 9914.  The firmware's talker flag is left as it was. | C: A 0x1619-0x1621; B 0x1529-0x1538; U whether the 82357A's byte still in data-out goes out later |
 | write in the GPIF | GPIF abort; bytes left in the FIFO are counted as not written; flags 0x10; write-end interrupt packet if enabled | C: A 0x0419-0x0434, 0x05A9; B 0x0852-0x087A, 0x1540 |
 | read, wIndex bit 0 = 1 (flush) | GPIF abort; what was read is sent with the flags byte (0x10 set) as the normal end of the reply | C: A 0x07D6-0x07E5, 0x0876-0x089F; B 0x05BA-0x05C6, 0x060B-0x0631 |
 | read, wIndex bit 0 = 0 | GPIF abort; the reply is abandoned where it is | C |
@@ -395,8 +395,8 @@ Abort request (section 2) sets a flag the transfer loops poll
 | nothing running | the flag is taken at the next pass and the same clean-up done | C |
 
 The state left: the firmware's talker and listener flags unchanged (so
-after an aborted 9914 byte the talker flag can be set with the 9914's ton
-off); the 9914 is not reset; ATN is as it was.
+on the 82357B, after an aborted 9914 byte, the talker flag can be set with
+the 9914's ton off); the 9914 is not reset; ATN is as it was.
 
 The "reset" register 0x0C does nothing.  The firmware offers no reset
 command; its state is initialized only at start-up and on resume from
@@ -407,7 +407,7 @@ suspend.
 | Function | Firmware | Source |
 |---|---|---|
 | Addressing for a write or read | native (without the no-address flags) | section 3 |
-| Serial poll | native: read command with flags 0x0A, address in bytes 1 and 2: tca, UNL, own listen address, SPE (0x18), talk address, secondary, lon, tca; gts; the read (count 1 ends it with flags 0x20); then tca, SPD (0x19), UNT, gts.  The listener flag stays set. | C: A tables 0x1701, 0x170F, code 0x063A-0x0671, 0x09AD-0x09C6; B tables 0x16D8, 0x16E6, code 0x01EF-0x021F, 0x0290-0x02A9 |
+| Serial poll | native: read command with flags 0x0A, address in bytes 1 and 2: tca, UNL, own listen address, SPE (0x18), talk address, secondary, lon, tca; gts; the read (count 1 ends it with flags 0x20); then tca, SPD (0x19), UNT, gts.  The listener flag stays set. | C: A tables 0x16FA, 0x1708, code 0x063A-0x0671, 0x09AD-0x09C6; B tables 0x16D8, 0x16E6, code 0x01EF-0x021F, 0x0290-0x02A9 |
 | EOI on send, END on receive | native | sections 3, 5 |
 | SRQ | interrupt packet bit 0 when mask 1 enables the 9914's SRQ bit; line level by reading register 3 | section 4 |
 | IFC, REN, local/remote, device clear, trigger, pass control, parallel poll | none: 9914 auxiliary commands and bus commands from the host | C: no such code |
@@ -428,7 +428,7 @@ address tables and the GPIF waveforms are the same (C).  Differences:
 | Read-registers error | ends the list | goes on; error 8 exists |
 | Short writes | - | extra packet release when the count is below 3 |
 | Start-up | always sets RENUM and reconnects | skips that if RENUM is set |
-| Version string | "82357A (041012-10:21)" | "82357B ()" |
+| Version string | "82357A (060418-12:28)" | "82357B ()" |
 
 Why the 82357B needs its firmware twice.
 
@@ -469,7 +469,7 @@ Why the 82357B needs its firmware twice.
   leaves the address after its header, step 1 on the 82357A reads byte
   9, the marker, and passes, which would be why it needs one upload (I;
   not tried).
-- The failure state is the same in both images (C: A 0x1816-0x1838; B
+- The failure state is the same in both images (C: A 0x180F-0x1831; B
   0x1884-0x18A6).  After step 2 the address is 20; an upload without a
   power cycle then fails step 1, and the failure state makes the next one
   pass (I).
@@ -488,8 +488,12 @@ Why the 82357B needs its firmware twice.
   bMaxPower of the two configuration descriptors differs, 0xFA (500 mA)
   at 0x0F24 and 0x0F4C where linux-gpib's file has 0x32 (100 mA) (W).
   The package's measat_releaseX1.8.hex is this image.
-  Its 82357A image is another build than 82357a_fw.hex, which says 500
-  mA too (W; C for the file).
+- Its 82357A image, "82357A (060418-12:28)", is the package's
+  82357a_fw.hex.  It is a later build than linux-gpib's file of that
+  name, "82357A (041012-10:21)": the same code, moved, but for the abort
+  of a byte going out through the 9914, where the earlier build writes
+  ton off to the 9914 and this one does not (W; C).  The A addresses
+  here are this build's.
 
 ## 10. Other findings
 
@@ -498,7 +502,7 @@ Why the 82357B needs its firmware twice.
   identity and serial number).
 - Serial number: EEPROM bytes 10-19 when byte 9 is 0x55 (C).
 - The address tables are in code RAM and patched before use (A
-  0x16E9-0x171E; B 0x16C0-0x16F5).
+  0x16E2-0x1717; B 0x16C0-0x16F5).
 - 82357A: after its own serial-poll addressing the result code is
   written to XDATA 0x2000, where nothing reads it (C: A 0x0661).
 - A zero-length bulk OUT packet: the 82357A's loop does not see it; the
