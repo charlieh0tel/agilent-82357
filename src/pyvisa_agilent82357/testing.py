@@ -577,6 +577,11 @@ class FakePort:
         self._present = self.returns
         self._plug(self.uploads >= self.uploads_needed)
 
+    def uploaded_elsewhere(self) -> None:
+        """Another process's upload to the adapter: it leaves and comes
+        back, as from one of this process's."""
+        self._unplug()
+
     @property
     def adapter(self) -> FakeAdapter:
         return self.history[-1]
@@ -605,6 +610,10 @@ class FakeBus:
         self.ports: list[FakePort] = []
         self.claimed: list[UsbDevice] = []
         self.released: list[UsbDevice] = []
+        # Every device guarded, in order.
+        self.guarded: list[UsbDevice] = []
+        # What another process does while the next guard waits for it.
+        self.meanwhile: Callable[[], None] | None = None
         self.add(model, serial=serial, **port)
 
     def add(self, model: Model, *, serial: str | None, **port: Any) -> FakePort:
@@ -652,6 +661,18 @@ class FakeBus:
 
     def release(self, device: UsbDevice) -> None:
         self.released.append(device)
+
+    @contextmanager
+    def guard(self, device: UsbDevice, timeout_s: float) -> Iterator[None]:
+        """Raises FileNotFoundError for a device a later one has replaced
+        in its port, as its file is gone."""
+        if all(device is not port.adapter for port in self.ports):
+            raise FileNotFoundError(f"USB address {device.address}")
+        self.guarded.append(device)
+        if self.meanwhile:
+            meanwhile, self.meanwhile = self.meanwhile, None
+            meanwhile()
+        yield
 
 
 # The waits for a real adapter, s, which the fake needs none of.
