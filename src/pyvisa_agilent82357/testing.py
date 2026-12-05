@@ -229,9 +229,12 @@ class FakeAdapter:
         self._pending: tuple[int, int, int] | None = None
         self._bulk_in: deque[bytes] = deque()
         self._interrupts: deque[bytes] = deque()
-        # Count and flags of the last write.
+        # Count and flags of the last write, and the status's finished
+        # bit: set when a read or write ends, cleared by a bulk OUT packet
+        # and by reading the status.
         self._written = 0
         self._flags = 0
+        self._finished = False
         # The firmware's own note of being addressed to talk and to listen.
         self.talking = False
         self.listening = False
@@ -265,7 +268,9 @@ class FakeAdapter:
         if wValue == STATUS:
             # Six bytes, however many are asked for.
             assert data_or_wLength >= 6
-            return bytes([FINISHED, self._flags]) + self._written.to_bytes(4, "little")
+            state = FINISHED if self._finished else 0
+            self._finished = False
+            return bytes([state, self._flags]) + self._written.to_bytes(4, "little")
         assert wValue == ABORT and data_or_wLength == 2
         self.aborts.append(wIndex)
         if self._writing:
@@ -298,6 +303,7 @@ class FakeAdapter:
             self._elapse(timeout)
             raise timed_out()
         command, body = data[0], data[1:]
+        self._finished = False
         if command == WRITE_REGISTERS:
             pairs = body[1:]
             assert len(pairs) == 2 * body[0] <= 62
@@ -388,6 +394,7 @@ class FakeAdapter:
 
     def _end_write(self, written: int, flags: int) -> None:
         self._written, self._flags = written, flags
+        self._finished = True
         self._interrupts.append(
             bytes([WRITE_ENDED, flags]) + written.to_bytes(4, "little") + b"\0\0"
         )
