@@ -86,9 +86,18 @@ checksums.
 
 ## Tried
 
-On an 82357A and an 82357B, with a Keithley 2015 and an R&S SMB100A:
-write, read and query, `read_raw`, `read_stb`, `clear`, timeouts,
-`send_ifc`, triggers, `control_ren`, both adapters at once, boards
+On an 82357A and an 82357B, with these instruments:
+
+- HP 33120A
+- HP 5334B (serial poll only)
+- HP 53132A
+- HP 8753A
+- Keithley 2015
+- R&S SMB100A
+
+Tried: write, read and query, `read_raw`, `read_stb`, `clear`, timeouts,
+`send_ifc`, triggers, `control_ren`, both adapters at once, threads on
+one adapter and on two, two processes uploading firmware at once, boards
 assigned by serial number, and the command.
 
 ## Limits
