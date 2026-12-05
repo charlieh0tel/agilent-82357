@@ -487,6 +487,7 @@ Why the 82357B needs its firmware twice.
 - Its 82357B image is this package's code: of 6908 bytes, only the
   bMaxPower of the two configuration descriptors differs, 0xFA (500 mA)
   at 0x0F24 and 0x0F4C where linux-gpib's file has 0x32 (100 mA) (W).
+  The package's measat_releaseX1.8.hex is this image.
   Its 82357A image is another build than 82357a_fw.hex, which says 500
   mA too (W; C for the file).
 

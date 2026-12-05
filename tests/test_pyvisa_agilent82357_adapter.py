@@ -1364,3 +1364,20 @@ def test_the_firmware_the_package_comes_with_parses_and_fits_its_model(
     records = adapter_module.firmware_records(model)
     assert sum(len(record.data) for record in records) > 1000
     assert max(r.address + len(r.data) for r in records) <= model.ram_end
+
+
+# bMaxPower, in units of 2 mA, of the configuration descriptors (high and
+# full speed) in each model's bundled image.
+MAX_POWER_500_MA = 0xFA
+CONFIGURATION_DESCRIPTORS = {MODEL_A: (0x10D9,), MODEL_B: (0x0F1C, 0x0F44)}
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_the_bundled_firmware_says_500_ma(model: Model) -> None:
+    image = bytearray(model.ram_end)
+    for record in adapter_module.firmware_records(model):
+        image[record.address : record.address + len(record.data)] = record.data
+    for address in CONFIGURATION_DESCRIPTORS[model]:
+        descriptor = image[address : address + 9]
+        assert descriptor[:2] == b"\x09\x02"
+        assert descriptor[8] == MAX_POWER_500_MA

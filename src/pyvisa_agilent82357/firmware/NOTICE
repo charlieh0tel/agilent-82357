@@ -20,6 +20,17 @@ presence here.
   measat_releaseX1.8.hex     Firmware for the Agilent 82357B USB/GPIB
                              interface, Intel HEX, uploaded twice: after
                              the first upload the interface returns
-                             still without it (that repository's
-                             README).  Same source and commit.
-                             SHA-256 2c40213a3d0d8b7d7cc083b155a5ed094e29767214a9b8aa745486f35ef58664.
+                             still without it.  From Agilent's Windows
+                             driver package "Agilent 82357B Driver
+                             Installation" 14.2.10005.0
+                             (82357B-setup.exe, 2007): the image its
+                             boot driver, agt82357.sys, uploads, written
+                             out as Intel HEX record for record.  It is
+                             linux-gpib's file of this name (same
+                             repository and commit as above, SHA-256
+                             2c40213a3d0d8b7d7cc083b155a5ed094e29767214a9b8aa745486f35ef58664)
+                             but for two bytes: bMaxPower of its two USB
+                             configuration descriptors (0x0F24, 0x0F4C)
+                             says 500 mA, where linux-gpib's says
+                             100 mA.
+                             SHA-256 e716a1470e5ebdcc3221c541c95eca2e7742d5f883f30eb0412f5190fbc3ae29.
