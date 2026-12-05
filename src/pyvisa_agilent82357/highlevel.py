@@ -70,8 +70,11 @@ and listing take the library's lock, and a board's bring-up holds it, so
 a call waits for one going on.  Closing a session or the manager waits
 for the call going on on its board; a call that was waiting on a session
 closed meanwhile fails with VI_ERROR_INV_OBJECT.  A query is two calls,
-a write and a read; another thread's calls between them are fine,
-because the read addresses its instrument again.
+a write and a read; another thread's calls between them to another
+instrument are fine, because the read addresses its instrument again.
+Two threads' queries to one instrument are not: write A, write B, read
+B, read A gives each the other's answer, so they need a lock of the
+caller's.
 
 A process killed outright runs none of that: SIGKILL, and SIGTERM where
 the program has no handler for it (Python's default ends the process with

@@ -99,7 +99,9 @@ assigned by serial number, and the command.
 - `timeout` bounds a whole read or write.  During an infinite wait
   Python takes no Ctrl-C.
 - Threads take turns on an adapter: a call waits for another thread's
-  on the same adapter, not on another.
+  on the same adapter, not on another, except while a session or the
+  resource manager is being opened or closed, or adapters listed.  Two
+  threads' queries to one instrument need a lock of the caller's.
 - One process at a time on an adapter.
 
 ## Protocol
