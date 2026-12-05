@@ -2,6 +2,7 @@
 on the fake adapter."""
 
 import gc
+import threading
 import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -1106,3 +1107,45 @@ def test_a_board_keeps_its_adapter_when_the_numbers_change(usb: FakeBus) -> None
     with manager() as rm:
         rm.open_resource("GPIB0::INTFC")
         assert usb.claimed[-1] is earlier.adapter
+
+
+# How long a thread in the lock test waits for another, at most: long
+# past anything the fake does, short enough not to hang a broken test.
+THREAD_WAIT_S = 5.0
+# How long the lock test gives a thread that should be held up to get
+# through anyway.
+HELD_UP_S = 0.05
+
+
+def test_a_call_from_another_thread_waits_for_the_one_going_on(
+    usb: FakeBus, rm: pyvisa.ResourceManager
+) -> None:
+    # Set while the first write is on the bus, and set to let it end.
+    on_bus, go = threading.Event(), threading.Event()
+
+    def held(message: bytes) -> None:
+        on_bus.set()
+        assert go.wait(THREAD_WAIT_S)
+
+    usb.instruments[ADDRESS].answer = held
+    other = usb.instruments[ADDRESS + 1] = FakeInstrument()
+    first = rm.open_resource(RESOURCE, write_termination="")
+    second = rm.open_resource(f"GPIB0::{ADDRESS + 1}::INSTR", write_termination="")
+    assert isinstance(first, GPIBInstrument)
+    assert isinstance(second, GPIBInstrument)
+    writes = [
+        threading.Thread(target=first.write, args=("FIRST",)),
+        threading.Thread(target=second.write, args=("SECOND",)),
+    ]
+    writes[0].start()
+    assert on_bus.wait(THREAD_WAIT_S)
+    writes[1].start()
+    writes[1].join(HELD_UP_S)
+    assert writes[1].is_alive()
+    assert other.heard == []
+    go.set()
+    for write in writes:
+        write.join(THREAD_WAIT_S)
+        assert not write.is_alive()
+    assert usb.instruments[ADDRESS].heard == [b"FIRST"]
+    assert other.heard == [b"SECOND"]
