@@ -73,14 +73,39 @@ def _load_firmware(args: argparse.Namespace) -> int:
     return 0
 
 
-def _query(args: argparse.Namespace) -> int:
+def _which(args: argparse.Namespace) -> tuple[pyvisa.ResourceManager, int, str]:
+    """A resource manager, the board number in it of the adapter that
+    `--board` or `--serial` names, and that adapter as messages name it."""
     if args.serial is None:
         board, where, boards = args.board, f"GPIB{args.board}", ""
     else:
         # The adapter of that serial number as the one board there is.
         board, where = _BOARD, f"serial {args.serial}"
         boards = f"GPIB{_BOARD}={args.serial}"
-    manager = pyvisa.ResourceManager(boards + BACKEND)
+    return pyvisa.ResourceManager(boards + BACKEND), board, where
+
+
+def _add_which(verb: argparse.ArgumentParser) -> None:
+    """`--board` and `--serial`, which _which() reads."""
+    which = verb.add_mutually_exclusive_group()
+    which.add_argument(
+        "--board",
+        type=int,
+        default=_BOARD,
+        metavar="N",
+        help="which adapter: GPIB<N> of the pyvisa backend, which numbers the"
+        f" adapters by serial number, or as ${BOARDS_VARIABLE} says (default"
+        f" {_BOARD}); `find` prints the numbers",
+    )
+    which.add_argument(
+        "--serial",
+        metavar="S",
+        help="which adapter, by its USB serial number, as `find` prints it",
+    )
+
+
+def _query(args: argparse.Namespace) -> int:
+    manager, board, where = _which(args)
     try:
         resource = manager.open_resource(
             f"GPIB{board}::{args.address}::INSTR",
@@ -135,21 +160,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     verb.add_argument("address", type=int, help="primary address")
     verb.add_argument("command")
-    which = verb.add_mutually_exclusive_group()
-    which.add_argument(
-        "--board",
-        type=int,
-        default=_BOARD,
-        metavar="N",
-        help="which adapter: GPIB<N> of the pyvisa backend, which numbers the"
-        f" adapters by serial number, or as ${BOARDS_VARIABLE} says (default"
-        f" {_BOARD}); `find` prints the numbers",
-    )
-    which.add_argument(
-        "--serial",
-        metavar="S",
-        help="which adapter, by its USB serial number, as `find` prints it",
-    )
+    _add_which(verb)
     verb.add_argument(
         "--timeout", type=float, default=10.0, metavar="S", help="default 10"
     )
