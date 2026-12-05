@@ -16,7 +16,9 @@ number of its own.  Seen at the Keithley's front panel, on the 82357B:
 REM on after a query, off after control_ren(address_gtl), off after REN
 was released and on again after it was asserted, staying on across a
 resource closed and opened again, and off with no beep when the manager
-closed.  An R&S SMB100A at address 28 on the 82357B was used too.
+closed.  An R&S SMB100A at address 28 on the 82357B was used too.  On
+the 82357A, an HP 53132A and an HP 8753A on one bus; a second process's
+open of the adapter while the first had it: USBError, errno EBUSY.
 
 Boards.  The board number names an adapter.
 
@@ -122,7 +124,8 @@ VI_ERROR_RSRC_NFOUND (no adapter is that board; not a GPIB resource),
 VI_ERROR_NSUP_OPER, VI_ERROR_INV_OBJECT (a closed session).  What VISA has
 no status for is raised as it is: adapter.AdapterError (the adapter
 answered what the protocol does not allow), adapter.FirmwareNotFound,
-usb.core.USBError (no permission, an adapter unplugged).
+usb.core.USBError (no permission, an adapter unplugged, an adapter
+another process has: one process at a time).
 
 list_resources() lists each board's `GPIB<n>::INTFC` and no instrument:
 finding listeners would drive every bus, and needs the NDAC line, which
