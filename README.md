@@ -70,6 +70,8 @@ opened or resources are listed.
 - `find`: the adapters, with board number, model, state, serial number
   and USB port.
 - `load-firmware`: upload the firmware to every adapter without it.
+- `scan [--board N | --serial S] [--timeout S]`: serial poll every
+  address but the adapter's own and print those that answer.
 - `query ADDRESS COMMAND [--board N | --serial S] [--timeout S]`: send
   one command and print the answer.
 
