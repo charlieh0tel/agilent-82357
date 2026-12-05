@@ -3,7 +3,7 @@
 Source: static analysis of the two firmware images in
 `src/pyvisa_agilent82357/firmware/` (`82357a.hex`, 6547 bytes; and
 `82357b.hex`, 6908 bytes); adapters were used where marked
-S and in "What to check on an adapter".
+S.  "Open questions (adapter)" lists what is still to be tried on one.
 
 Each fact carries where it is from and how sure it is:
 
@@ -129,7 +129,7 @@ of every read and write, cleared by reading the status and by the arrival
 of any bulk OUT packet); bit 1 = it was a read.  Flags: the transfer flags
 of section 5.  Count: bytes transferred so far, valid for reads and
 writes.  (C: A 0x0CEC-0x0D0F, 0x179C, 0x09CC; B 0x0543-0x0565, 0x1952,
-0x1ABB.)
+0x1ABB.)  The reply is 6 bytes on both adapters (S).
 
 ## 3. Bulk commands
 
@@ -296,6 +296,11 @@ Sequence (C: A 0x05EC-0x09CF; B 0x01A4-0x02AF, 0x057F-0x0722,
 
 So a read's reply always ends with a packet shorter than the endpoint's
 packet size (64; 512 on a high-speed 82357B).
+
+Seen (S): a read of exactly 63 bytes (511 on a high-speed 82357B) ends
+with a zero-length packet.  On a high-speed 82357B, a read ended by a
+count of 511, and one of 512, each left nothing for the next read, and
+a 512-byte reply ended by EOI was read whole.
 
 ## 4. Interrupt endpoint
 
@@ -501,38 +506,30 @@ Why the 82357B needs its firmware twice.
   (I: B 0x006F-0x00A1 tests only "not empty").
 - Write-registers and read-registers counts are not bounded by the
   firmware.
+- SET_CONFIGURATION sent to an adapter already configured leaves bulk
+  commands unanswered; the control endpoint still answers (S, both).
+  U whether a data toggle is the cause.
 
-## What to check on an adapter
+## Open questions (adapter)
 
-1. Status request (wValue 0xB0) returns 6 bytes.  Seen on both.
-2. A write's interrupt packet: byte 0 bit 1, byte 1 = 0x20, bytes 2-5 =
+1. A write's interrupt packet: byte 0 bit 1, byte 1 = 0x20, bytes 2-5 =
    the count.
-3. A read of exactly 63 bytes (64k - 1; on a high-speed 82357B 511):
-   a zero-length packet follows the full one.  On a high-speed 82357B a
-   read ended by a count of 511, and one of 512, each left nothing behind
-   for the next read, and a reply of exactly 512 bytes ended by EOI was
-   read whole.
-4. Read and write without the no-address flags (addresses in bytes 1 and
+2. Read and write without the no-address flags (addresses in bytes 1 and
    2, 0xFF for no secondary): one command per message works.
-5. Serial poll by read flags 0x0A, count 1.
-6. Write flag 0x02 and read flag 0x01 make no difference.
-7. Vendor request wValue 0xC1 answers 0x3E 0x00.
-8. 82357B: read register 0x10 repeatedly after writing register 0x0F = 0
-   to dump the EEPROM; bytes 7, 8 and 9 settle section 9.  Do not write
-   register 0x10.
-   Done on 82357B MY64433027: section 9.
-9. 82357B after the first upload: FAIL LED on, READY off.
-10. 82357B: a write of 1 or 2 bytes followed at once by another bulk OUT
-    packet: whether that packet is lost.
-11. 82357A: whether a bulk IN read after an abort without flush returns
-    a zero-length packet.
-12. An invalid command byte: interrupt byte 0 bit 7, and the adapter
+3. Serial poll by read flags 0x0A, count 1.
+4. Write flag 0x02 and read flag 0x01 make no difference.
+5. Vendor request wValue 0xC1 answers 0x3E 0x00.
+6. 82357B after the first upload: FAIL LED on, READY off.
+7. 82357B: a write of 1 or 2 bytes followed at once by another bulk OUT
+   packet: whether that packet is lost.
+8. 82357A: whether a bulk IN read after an abort without flush returns
+   a zero-length packet.
+9. 82357A: whether a byte left in the 9914's data-out by an abort during
+   a write goes out later (section 7).
+10. An invalid command byte: interrupt byte 0 bit 7, and the adapter
     deaf until an abort request.
-13. Time off the bus at renumeration (about 1.5 s or 3 s expected).
-14. T1: register 0x0E count against DAV timing on the bus.
-15. Port and pin roles marked U or I in section 1.
-16. Seen on both: SET_CONFIGURATION sent to an adapter already configured
-    leaves bulk commands unanswered (the control endpoint still answers);
-    whether a data toggle is the cause is not established.
-17. 82357A: the EEPROM's address at plug-in, by a stub's current-address
+11. Time off the bus at renumeration (about 1.5 s or 3 s expected).
+12. T1: register 0x0E count against DAV timing on the bus.
+13. Port and pin roles marked U or I in section 1.
+14. 82357A: the EEPROM's address at plug-in, by a stub's current-address
     read as in section 9 (9 expected).
