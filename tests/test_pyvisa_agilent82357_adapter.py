@@ -71,6 +71,7 @@ from pyvisa_agilent82357.testing import (
     UNTALK,
     USB_BUS,
     WRITE_END_WAIT_MS,
+    WRITE_ENDED,
     WRITE_REGISTERS,
     FakeAdapter,
     FakeBus,
@@ -564,6 +565,9 @@ def device_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
+# The write-end packet of an earlier write of 3 bytes.
+STALE_WRITE_END = bytes([WRITE_ENDED, ENDED_BY_COUNT, 3, 0, 0, 0, 0, 0])
+
 # A device as the guard sees it: its bus and address alone.
 USB_DEVICE = SimpleNamespace(bus=3, address=7)
 
@@ -880,9 +884,39 @@ def test_a_write_with_the_adapter_not_addressed_says_so() -> None:
     adapter, instrument, resource = opened()
     # Commands that name another talker than the adapter.
     link_of(resource).address = DEFAULT_ADDRESS + 1
-    with pytest.raises(AdapterError, match="0 of 4 bytes .* not addressed"):
+    with pytest.raises(
+        AdapterError, match=r"0 of 4 bytes .* not addressed\), state 0x01"
+    ):
         resource.write("*RST")
     assert instrument.heard == []
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_a_stale_write_end_packet_is_not_taken_for_the_write_s(
+    model: Model,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    adapter, instrument, resource = opened(model)
+    # An earlier write's packet, left in the interrupt endpoint: each write
+    # after it takes the one before's, until one is slow.
+    adapter._interrupts.append(STALE_WRITE_END)
+    # Slow: the data write waits for a listener, which comes only when the
+    # host asks for an interrupt packet that is not there.
+    adapter.instruments[ADDRESS + 1] = adapter.instruments.pop(ADDRESS)
+    read = adapter.read
+
+    def slow(endpoint: int, size: int, timeout: int | None = None) -> bytes:
+        if endpoint == model.interrupt_in and not adapter._interrupts:
+            adapter.instruments[ADDRESS] = instrument
+            adapter._writing = False
+            adapter._end_write(len(b"*RST"), ENDED_BY_COUNT)
+        return bytes(read(endpoint, size, timeout))
+
+    monkeypatch.setattr(adapter, "read", slow)
+    resource.write("*RST")
+    assert "a write-end packet before the write ended; ignored" in caplog.text
+    assert adapter.unread == 0
     assert adapter.unread == 0
 
 

@@ -71,7 +71,10 @@ an error code, 0 for none.
   bulk-in reply: completion is bit 1 of the first byte of an interrupt-in
   packet, and vendor request 0x04 with wValue 0xB0 then answers 6 bytes,
   the firmware's: a state byte, the transfer's flags, and the count
-  written in bytes 2 to 5.
+  written in bytes 2 to 5.  Bit 0 of the state byte is set when the write
+  ends and cleared by any bulk-out packet, so a write-end packet with it
+  clear is an earlier write's, left in the interrupt endpoint's one
+  buffer: the write goes on, and the next packet is waited for (logged).
 - 0x03 reads bus bytes: two address bytes (unused), flags, the count as 32
   bits, the end character.  The reply is the bytes, then one byte of flags
   saying what ended the read (EOI 0x01, end character 0x08, abort 0x10,
@@ -282,6 +285,10 @@ _ABORT_REPLY_SIZE = 2
 _STATUS_SIZE = 6
 # Where the count written is in a status reply.
 _STATUS_COUNT = slice(2, 6)
+# A status reply's state byte, and its bit for the last read or write
+# having finished: set when it ends, cleared by any bulk OUT packet.
+_STATUS_STATE = 0
+_FINISHED = 0x01
 
 # Bulk commands; a reply begins with the command's complement.
 _WRITE_BUS = 0x01
@@ -1175,12 +1182,28 @@ class Link:
         try:
             self.device.write(self.model.bulk_out, request, deadline.left_ms())
             self._write_ended(deadline)
+            status = self._status()
+            while not status[_STATUS_STATE] & _FINISHED:
+                # The write-end packet was an earlier write's, left in the
+                # interrupt endpoint's one buffer: this write goes on.
+                logger.warning("a write-end packet before the write ended; ignored")
+                self._write_ended(deadline)
+                status = self._status()
         except usb.core.USBTimeoutError as error:
             logger.debug("write of %d bytes timed out; aborting", len(data))
             with self._recovering():
                 self.abort(flush=False)
                 self._take_write_end()
             raise _timeout() from error
+        if (written := int.from_bytes(status[_STATUS_COUNT], "little")) != len(data):
+            raise AdapterError(
+                f"{written} of {len(data)} bytes written to the bus,"
+                f" {describe_ending(status[_STATUS_FLAGS])},"
+                f" state {status[_STATUS_STATE]:#04x}"
+            )
+
+    def _status(self) -> bytes:
+        """The status of the last read or write: state, flags, count."""
         status = bytes(
             self.device.ctrl_transfer(
                 _VENDOR_IN, _TRANSFER, _STATUS, 0, _STATUS_SIZE, CONTROL_TIMEOUT_MS
@@ -1188,11 +1211,7 @@ class Link:
         )
         if len(status) != _STATUS_SIZE:
             raise AdapterError(f"write status answered {status.hex(' ') or 'nothing'}")
-        if (written := int.from_bytes(status[_STATUS_COUNT], "little")) != len(data):
-            raise AdapterError(
-                f"{written} of {len(data)} bytes written to the bus,"
-                f" {describe_ending(status[_STATUS_FLAGS])}"
-            )
+        return status
 
     def command(self, codes: bytes, *, deadline: Deadline) -> None:
         """Bus commands, with ATN."""
