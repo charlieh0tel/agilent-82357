@@ -1,9 +1,15 @@
 """Agilent 82357A and 82357B USB/GPIB adapters from the command line: find
-them, upload their firmware, send one command to an instrument.
+them, upload their firmware, find the instruments on a bus, send one
+command to an instrument.
 
 The command is `agilent_82357`, and `python -m pyvisa_agilent82357`.  Its
-`query` goes through the pyvisa backend (highlevel), as a program does
-with `pyvisa.ResourceManager("@agilent82357")`.  The adapter's USB side
+`scan` and `query` go through the pyvisa backend (highlevel), as a
+program does with `pyvisa.ResourceManager("@agilent82357")`.  `scan`
+serial polls each primary address but the adapter's own: an instrument
+that answers is there.  An instrument that does not do serial polls
+(IEEE 488.1 SR0) is not found, a poll ends a request for service, and
+an instrument may answer at more than one address (the HP 8753A also at
+its address XOR 1, which passes through to its own bus).  The adapter's USB side
 and protocol are adapter, whose docstring has the sources and what was
 tried on the adapters.
 """
@@ -15,9 +21,10 @@ import sys
 import pyvisa
 import usb.core
 from pyvisa.constants import StatusCode
-from pyvisa.resources import GPIBInstrument
+from pyvisa.resources import GPIBInstrument, GPIBInterface
 
 from pyvisa_agilent82357.adapter import (
+    MAX_ADDRESS,
     MS_PER_S,
     AdapterError,
     FirmwareNotFound,
@@ -31,8 +38,11 @@ logger = logging.getLogger(__name__)
 
 # The command's name, also when run as `python -m pyvisa_agilent82357`.
 _PROG = "agilent_82357"
-# The board `query` takes unless told.
+# The board `scan` and `query` take unless told.
 _BOARD = 0
+# How long `scan` waits for each address's status byte unless told, in
+# seconds: an instrument answers a serial poll in milliseconds.
+_SCAN_TIMEOUT_S = 0.2
 
 
 def _find(args: argparse.Namespace) -> int:
@@ -104,6 +114,40 @@ def _add_which(verb: argparse.ArgumentParser) -> None:
     )
 
 
+def _scan(args: argparse.Namespace) -> int:
+    manager, board, where = _which(args)
+    found = 0
+    try:
+        interface = manager.open_resource(f"GPIB{board}::INTFC")
+        assert isinstance(interface, GPIBInterface)
+        own = interface.primary_address
+        for address in range(MAX_ADDRESS + 1):
+            if address == own:
+                continue
+            resource = manager.open_resource(
+                f"GPIB{board}::{address}::INSTR", timeout=args.timeout * MS_PER_S
+            )
+            assert isinstance(resource, GPIBInstrument)
+            try:
+                status = resource.read_stb()
+            except pyvisa.errors.VisaIOError as error:
+                if error.error_code != StatusCode.error_timeout:
+                    raise
+                continue
+            finally:
+                resource.close()
+            found += 1
+            print(f"{where} address {address}: status byte 0x{status:02X}")
+    finally:
+        manager.close()
+    if not found:
+        print(
+            f"{where}: no address answered a serial poll in {args.timeout:g} s",
+            file=sys.stderr,
+        )
+    return 0 if found else 1
+
+
 def _query(args: argparse.Namespace) -> int:
     manager, board, where = _which(args)
     try:
@@ -152,6 +196,22 @@ def main(argv: list[str] | None = None) -> int:
         " each once it is ready, with its serial number",
     )
     verb.set_defaults(act=_load_firmware)
+    verb = verbs.add_parser(
+        "scan",
+        help="serial poll every primary address but the adapter's own, through"
+        " the pyvisa backend, and print each that answers, with its status"
+        " byte; uploads firmware to every adapter without it, resets the bus"
+        " (IFC)",
+    )
+    _add_which(verb)
+    verb.add_argument(
+        "--timeout",
+        type=float,
+        default=_SCAN_TIMEOUT_S,
+        metavar="S",
+        help=f"for each address; default {_SCAN_TIMEOUT_S:g}",
+    )
+    verb.set_defaults(act=_scan)
     verb = verbs.add_parser(
         "query",
         help="send one command to one address and print the answer, through"

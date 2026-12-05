@@ -11,6 +11,8 @@ from pyvisa.highlevel import VisaLibraryBase, get_wrapper_class
 from pyvisa_agilent82357 import WRAPPER_CLASS, highlevel
 from pyvisa_agilent82357 import adapter as adapter_module
 from pyvisa_agilent82357.adapter import (
+    DEFAULT_ADDRESS,
+    MAX_ADDRESS,
     MODEL_A,
     MODEL_B,
     PLACEHOLDER_SERIAL,
@@ -20,6 +22,7 @@ from pyvisa_agilent82357.highlevel import BACKEND, BOARDS_VARIABLE
 from pyvisa_agilent82357.testing import (
     FIRST_ADDRESS,
     FIRST_SERIAL,
+    REQUESTING_SERVICE,
     FakeBus,
     FakeInstrument,
 )
@@ -190,6 +193,44 @@ def test_main_query(
     monkeypatch.setenv(BOARDS_VARIABLE, "MY2")
     assert main(["query", str(ADDRESS), "*IDN?"]) == 1
     assert "'MY2' is not a board assignment" in capsys.readouterr().err
+
+
+def test_main_scan(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bus = FakeBus(MODEL_A, serial="MY2")
+    # At the lowest and highest addresses, and one requesting service.
+    bus.instruments[0] = FakeInstrument()
+    bus.instruments[MAX_ADDRESS] = FakeInstrument()
+    requesting = bus.instruments[ADDRESS] = FakeInstrument()
+    requesting.status_byte = REQUESTING_SERVICE | 0x01
+    # At the adapter's own address: never polled.
+    bus.instruments[DEFAULT_ADDRESS] = FakeInstrument()
+    monkeypatch.setattr(highlevel, "LibusbBus", lambda: bus)
+    monkeypatch.setattr(VisaLibraryBase, "_registry", WeakValueDictionary())
+    monkeypatch.delenv(BOARDS_VARIABLE, raising=False)
+    assert main(["scan", "--timeout", "0.01"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "GPIB0 address 0: status byte 0x00",
+        f"GPIB0 address {ADDRESS}: status byte 0x41",
+        f"GPIB0 address {MAX_ADDRESS}: status byte 0x00",
+    ]
+    # The poll ended the request for service.
+    assert requesting.status_byte == 0x01
+    assert bus.released == [bus.adapter]
+    assert main(["scan", "--serial", "MY2", "--timeout", "0.01"]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == (
+        "serial MY2 address 0: status byte 0x00"
+    )
+    bus.instruments.clear()
+    assert main(["scan", "--timeout", "0.01"]) == 1
+    printed = capsys.readouterr()
+    assert (printed.out, printed.err) == (
+        "",
+        "GPIB0: no address answered a serial poll in 0.01 s\n",
+    )
+    assert main(["scan", "--board", "1"]) == 1
+    assert "no adapter is GPIB1" in capsys.readouterr().err
 
 
 def test_python_m_runs_the_command(
