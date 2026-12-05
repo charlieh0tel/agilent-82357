@@ -2,11 +2,14 @@
 fake adapter: the link by itself, and through the backend's resources."""
 
 import errno
+import fcntl
 import logging
+import os
 import time
 from collections.abc import Callable, Iterator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from weakref import WeakValueDictionary
 
@@ -38,6 +41,7 @@ from pyvisa_agilent82357.adapter import (
     FirmwareNotFound,
     FoundAdapter,
     HexRecord,
+    LibusbBus,
     Link,
     Model,
     State,
@@ -475,7 +479,133 @@ def test_upload_82357b_takes_two(firmware: Path) -> None:
     assert first.ram == second.ram == [(r.address, r.data) for r in RECORDS]
     assert first.cpucs == second.cpucs == [1, 0]
     assert bus.released == [first, second]
+    assert bus.guarded == [first, second]
     assert (found.state, found.device) == (State.READY, ready)
+
+
+def test_no_upload_to_an_adapter_another_process_uploaded_to(
+    firmware: Path,
+) -> None:
+    bus = FakeBus(MODEL_A, ready=False)
+    bare = bus.adapter
+    bus.meanwhile = bus.ports[0].uploaded_elsewhere
+    found = one_ready(bus=bus)
+    assert bare.cpucs == []
+    assert bus.guarded == [bare]
+    assert bus.released == []
+    assert (found.state, found.device) == (State.READY, bus.adapter)
+
+
+def test_the_82357b_s_second_upload_after_another_process_s_first(
+    firmware: Path,
+) -> None:
+    bus = FakeBus(MODEL_B, ready=False)
+    bus.meanwhile = bus.ports[0].uploaded_elsewhere
+    found = one_ready(bus=bus)
+    first, second, ready = bus.history
+    assert (first.cpucs, second.cpucs) == ([], [1, 0])
+    assert bus.guarded == [first, second]
+    assert (found.state, found.device) == (State.READY, ready)
+
+
+def test_an_adapter_another_process_uploaded_to_before_it_was_guarded(
+    firmware: Path,
+) -> None:
+    bus = FakeBus(MODEL_A, serial="MY1", ready=False)
+    other = bus.add(MODEL_A, serial="MY2", ready=False)
+    # While this process uploads to the first.
+    bus.meanwhile = other.uploaded_elsewhere
+    found = ready_adapters(bus=bus)
+    assert [(a.state, a.device) for a in found] == [
+        (State.READY, bus.adapter),
+        (State.READY, other.adapter),
+    ]
+    assert other.history[0].cpucs == []
+    assert bus.guarded == [bus.history[0]]
+
+
+def test_an_adapter_gone_while_waited_for_with_no_ports_known(
+    firmware: Path,
+) -> None:
+    bus = FakeBus(MODEL_A, ready=False)
+    port = bus.ports[0]
+    port.port_numbers = port.adapter.port_numbers = None
+    bus.meanwhile = port.uploaded_elsewhere
+    with pytest.raises(AdapterError, match="cannot be told from other adapters"):
+        one_ready(bus=bus)
+    assert port.history[0].cpucs == []
+
+
+@pytest.fixture
+def device_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The file of USB_DEVICE, under a directory standing for
+    /dev/bus/usb."""
+    monkeypatch.setattr(adapter_module, "USB_DEVICE_FILES", tmp_path)
+    path = tmp_path / "003" / "007"
+    path.parent.mkdir()
+    path.touch()
+    return path
+
+
+# A device as the guard sees it: its bus and address alone.
+USB_DEVICE = SimpleNamespace(bus=3, address=7)
+
+
+@contextmanager
+def flocked(path: Path) -> Iterator[int]:
+    """Within, the file is locked as another process would lock it; the
+    descriptor is closed (and the lock let go) at the end, if it is not
+    yet."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield descriptor
+    finally:
+        with suppress(OSError):
+            os.close(descriptor)
+
+
+def test_the_guard_locks_the_device_s_file(device_file: Path) -> None:
+    with (
+        LibusbBus().guard(USB_DEVICE, 0.0),
+        pytest.raises(BlockingIOError),
+        flocked(device_file),
+    ):
+        pass
+    with flocked(device_file):
+        pass
+
+
+def test_the_guard_waits_for_another_process(
+    device_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with flocked(device_file) as held:
+        # Each wait of the guard's; the first lets go of the lock.
+        waits: list[float] = []
+
+        def wait(seconds: float) -> None:
+            waits.append(seconds)
+            os.close(held)
+
+        monkeypatch.setattr(time, "sleep", wait)
+        with LibusbBus().guard(USB_DEVICE, 60.0):
+            pass
+    assert len(waits) == 1
+
+
+def test_the_guard_gives_up(device_file: Path) -> None:
+    with (
+        flocked(device_file),
+        pytest.raises(AdapterError, match="another process held it 0 s"),
+        LibusbBus().guard(USB_DEVICE, 0.0),
+    ):
+        pass
+
+
+def test_the_guard_of_a_device_gone(device_file: Path) -> None:
+    device_file.unlink()
+    with pytest.raises(FileNotFoundError), LibusbBus().guard(USB_DEVICE, 0.0):
+        pass
 
 
 def test_upload_not_needed() -> None:
