@@ -425,7 +425,7 @@ def test_firmware_path(model: Model) -> None:
 def test_firmware_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(adapter_module, "_BUNDLED_FIRMWARE", "absent")
     bus = FakeBus(MODEL_A, ready=False)
-    with pytest.raises(FirmwareNotFound, match="82357a.hex: the package is incomplete"):
+    with pytest.raises(FirmwareNotFound, match="no 82357A firmware at .*82357a.hex"):
         one_ready(bus=bus)
     assert bus.adapter.cpucs == []
 

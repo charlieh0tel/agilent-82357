@@ -39,12 +39,9 @@ USB IDs, vendor 0x0957:
 
 Firmware.  The adapter has none until it is uploaded, at every power-up.
 The files, Intel HEX, are the images in Agilent's Windows driver
-14.2.10005.0: `82357a.hex` (82357A), a later build than linux-gpib's
-`82357a_fw.hex` from the firmware repository above, and `82357b.hex`
-(82357B), linux-gpib's `measat_releaseX1.8.hex` but saying 500 mA, not
-100 mA, in the bMaxPower of its configuration descriptors.  They are
+14.2.10005.0: `82357a.hex` (82357A) and `82357b.hex` (82357B).  They are
 package data, in firmware/ beside this module (its NOTICE has their
-sources and checksums), and are what is uploaded (firmware_path()).
+source and checksums), and are what is uploaded (firmware_path()).
 Both images end below their model's RAM, and their code addresses the CPUCS given
 here: 0x7Fxx registers in the 82357A's, 0xE6xx in the 82357B's.  The
 upload is the EZ-USB download to
@@ -783,9 +780,7 @@ def firmware_path(model: Model) -> Traversable:
     FirmwareNotFound."""
     path = _bundled_firmware() / model.firmware_name
     if not path.is_file():
-        raise FirmwareNotFound(
-            f"no {model.name} firmware at {path}: the package is incomplete"
-        )
+        raise FirmwareNotFound(f"no {model.name} firmware at {path}")
     return path
 
 
