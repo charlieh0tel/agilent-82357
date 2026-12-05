@@ -76,7 +76,7 @@ Which pin is which bus line is **U**.
 | idVendor, idProduct, bcdDevice | 0x0957, 0x0107, 0x0000 | 0x0957, 0x0718, 0x0000 |
 | iManufacturer, iProduct, iSerialNumber | 1, 2, 5 | 1, 2, 5 |
 | Device qualifier | none | USB 2.00, 64, 1 configuration |
-| Configurations | 1 (value 1), bus powered, 500 mA | 1 (value 1), bus powered, 100 mA, at each speed |
+| Configurations | 1 (value 1), bus powered, 500 mA | 1 (value 1), bus powered, 500 mA, at each speed |
 | Interface | 0, alternate 0, 3 endpoints, class 0/0/0 | same |
 | Bulk OUT | 0x04, 64 bytes | 0x06, 512 (high speed), 64 (full speed) |
 | Bulk IN | 0x82, 64 bytes | 0x82, 512, 64 |
