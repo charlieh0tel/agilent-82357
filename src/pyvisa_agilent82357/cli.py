@@ -48,7 +48,7 @@ _SCAN_TIMEOUT_S = 0.2
 # What `scan` asks each instrument it finds, and how long it waits for
 # the answer, in seconds.
 _IDENTIFY = "*IDN?"
-_IDENTIFY_TIMEOUT_S = 1.0
+_IDENTIFY_TIMEOUT_S = 2.0
 
 
 def _find(args: argparse.Namespace) -> int:
