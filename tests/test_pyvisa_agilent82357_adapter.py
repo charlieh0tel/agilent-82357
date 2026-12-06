@@ -1254,11 +1254,13 @@ def test_read_stb_whose_end_fails_too_raises_the_first_failure(
         return write(endpoint, data, timeout)
 
     monkeypatch.setattr(adapter, "write", no_end)
+    caplog.set_level(logging.DEBUG, logger="pyvisa_agilent82357")
     with pytest.raises(pyvisa.errors.VisaIOError) as raised:
         resource.read_stb()
     assert raised.value.error_code == StatusCode.error_timeout
-    assert "ending the serial poll failed" in caplog.text
-    assert "Pipe error" in caplog.text
+    [record] = [r for r in caplog.records if "ending the serial poll" in r.message]
+    assert record.levelno == logging.DEBUG
+    assert "Pipe error" in record.message
 
 
 def test_read_stb_that_times_out_ends_the_poll_in_its_own_time(clock: Clock) -> None:
