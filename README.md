@@ -88,10 +88,12 @@ checksums.
 |---|---|---|---|
 | HP 33120A | 82357A | 10 | write, query, serial poll, 32 kB `write_raw` blocks with 0x0A in the data |
 | HP 33120A | 82357B | 10 | write, query, `clear`, serial poll, 32 kB `write_raw` blocks with 0x0A in the data, queries in a thread while the 82357A was busy |
+| HP 34401A (two) | 82357B | 22, 23 | write, query, `clear`, a read timeout, a 600-reading `READ?`, `*TRG`, `assert_trigger`, group execute trigger to both at once, `send_ifc` |
 | HP 436A | 82357A | 13 | `write_raw` with no terminator, `read_bytes(14)`, `clear`, serial poll, go to local |
 | HP 5334B | 82357A | 10 | write, read, `read_raw`, query, `read_stb`, `clear`, go to local, reads waiting up to 200 s, read timeouts and `clear` after |
 | HP 53132A | 82357A | 3 | query, `read_stb`, queries in a thread beside the 8753A and beside the 5334B |
 | HP 8753A | 82357A | 16 | query, serial poll, queries in a thread beside the 53132A |
+| Keysight 53230A | 82357A | 3 | write, query, `clear`, a read timeout, serial poll, `assert_trigger`, group execute trigger, `send_ifc` |
 | HP E3631A | 82357B | 5 | write, query, `clear`, serial poll |
 | Keithley 2015 | 82357A | 22 | write, read, query, `read_raw` to EOI and in 8-byte chunks, `read_stb`, `clear`, a read timeout, about 95 queries a second, `send_ifc`, `assert_trigger`, group execute trigger, `control_ren`, a 17 kB read |
 | Keithley 2015 | 82357B | 22 | the same but the 17 kB read; `control_ren` seen at the front panel |
