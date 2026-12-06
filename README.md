@@ -101,7 +101,7 @@ checksums.
 | R&S SMB100A | 82357B | 28 | write, query, `clear`, `read_stb`, `control_ren`, a read timeout |
 
 Also: both adapters at once, from one process and from threads; two
-instruments on one bus; resources closed and reopened; boards pinned by
+instruments on one bus; resources closed and reopened; boards numbered by
 serial number; two processes uploading firmware at once; every
 command.
 
