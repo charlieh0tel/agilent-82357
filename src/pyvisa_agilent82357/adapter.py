@@ -1246,9 +1246,11 @@ class Link:
         and the instrument to talk; one byte read; serial poll disable and
         untalk, in a time of their own (UNADDRESS_TIMEOUT_MS), sent also
         when the rest fails, the enabling included: it may have reached
-        the bus.  If they fail then too, that is logged, and the first
-        failure is what is raised.  Bit 6 (0x40) is set if the
-        instrument was requesting service, and the poll ends the request."""
+        the bus.  If they fail then too, that is logged at debug level,
+        as usual on a bus with no instrument at `address` (see
+        `_unaddress`), and the first failure is what is raised.  Bit 6
+        (0x40) is set if the instrument was requesting service, and the
+        poll ends the request."""
         try:
             self.command(
                 bytes(
@@ -1266,7 +1268,7 @@ class Link:
             try:
                 self._end_poll()
             except _BUS_ERRORS as error:
-                logger.warning("ending the serial poll failed: %s", error)
+                logger.debug("ending the serial poll failed: %s", error)
             raise
         self._end_poll()
         if len(data) != 1:
