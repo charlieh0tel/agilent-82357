@@ -4,23 +4,6 @@
 as pyvisa's GPIBInstrument and `GPIB<board>::INTFC` as its GPIBInterface, over
 adapter.Link.
 
-Tried on an 82357A and an 82357B, each with a Keithley 2015 at address
-22, through pyvisa's own resource manager, GPIBInstrument and
-GPIBInterface: write, read and query; read_raw to EOI and in 8-byte
-chunks; read_stb; clear; a read that times out (VI_ERROR_TMO) and the
-next query; about 95 queries a second; send_ifc; group_execute_trigger
-and assert_trigger, each a fresh reading; resources closed and opened
-again; both adapters open at once; boards assigned by serial number, in
-the argument and in AGILENT_82357_BOARDS.  Each adapter said a serial
-number of its own.  Seen at the Keithley's front panel, on the 82357B:
-REM on after a query, off after control_ren(address_gtl), off after REN
-was released and on again after it was asserted, staying on across a
-resource closed and opened again, and off with no beep when the manager
-closed.  An R&S SMB100A at address 28 on the 82357B was used too.  On
-the 82357A, an HP 53132A and an HP 8753A on one bus, each queried from a
-thread of its own at once; a second process's open of the adapter while
-the first had it: USBError, errno EBUSY.
-
 Boards.  The board number names an adapter.
 
 - Unless told otherwise, the adapters are numbered from 0 in the order of

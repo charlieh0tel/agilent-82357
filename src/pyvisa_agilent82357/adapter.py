@@ -4,20 +4,6 @@ No kernel module and no linux-gpib library.  Here are the adapter's USB
 side (finding one, uploading its firmware) and Link, its protocol:
 registers, bus commands under ATN, and bus bytes.
 
-Tried on an 82357A and an 82357B, each with a Keithley 2015 at address
-22: queries (about 100 a second), readings, the
-error queue, a serial poll, a refused command, a read with nothing to say
-(a timeout, then settle() and the next query answered), replies of 48 to
-3200 bytes, among them ones that end on a whole packet (64 bytes on the
-A, 512 on the B, the flags then in a packet of their own), and reads
-ended by a count one short of a packet and of a whole packet, with the
-rest read after.  Each was opened many times over.  Tried too through
-the pyvisa backend (highlevel's docstring has what), and through the
-command: find, load-firmware with both adapters at once and the package's
-own files, query --serial.  Each adapter says a serial number of its
-own.  The fake adapter (pyvisa_agilent82357.testing) is made from the
-same reading of the sources.
-
 Sources.  Agilent publishes no description of the adapter's USB protocol.
 Everything here about it is the protocol as the linux-gpib agilent_82357a
 driver uses it (Linux drivers/gpib/agilent_82357a/, GPL-2.0), read for its
@@ -27,7 +13,8 @@ facts; no code is taken from it.  The firmware upload is as fxload does it
 register numbers and auxiliary commands are the TMS9914A's; the bus command
 bytes are IEEE 488.1's.  docs/agilent_82357_protocol.md is the protocol as
 the two firmware images implement it, read from their code; what is said
-here to be the firmware's is from it.
+here to be the firmware's is from it.  The fake adapter
+(pyvisa_agilent82357.testing) follows the same sources.
 
 USB IDs, vendor 0x0957:
 
@@ -124,27 +111,22 @@ A timeout is a whole number of ms, above 0, which to libusb is none.
 
 Letting go of the bus.  An instrument left addressed to talk takes ATN
 going false as its turn to talk, and the adapter lets go of ATN when its
-9914 is reset: a Keithley 2015 with nothing to say queued -420, "Query
-UNTERMINATED", and beeped at every close.  So idle() sends untalk and
-unlisten first, and start() does before it resets a 9914 that reads as
-running, as one left up by a process that ended with no idle() does.
-With that, 60 sessions of open, query and close on each adapter left no
-error, also when a session ended in a serial poll, a device clear, a go
-to local, REN off and on, or a write.  The untalk fails, and that is
-logged at debug level, on a bus with no instrument (no acceptor) and
-when the 9914 is in reset, whose running bit in the hardware register
-reads set even after idle().
+9914 is reset: a Keithley 2015 with nothing to say queues -420, "Query
+UNTERMINATED".  So idle() sends untalk and unlisten first, and so does
+start() before it resets a 9914 that reads as running, as one left up
+by a process that ended with no idle() does.  The untalk fails, logged
+at debug level, on a bus with no instrument (no acceptor) and when the
+9914 is in reset, whose running bit in the hardware register reads set
+even after idle().
 
 After the bring-up.  start() ends with a pause of BUS_SETTLE_S, 100 ms,
 before any instrument is addressed.  A process killed outright (SIGKILL,
 or SIGTERM with no handler) leaves the adapter up, and the next bring-up
 resets the 9914, so that REN falls and rises and IFC pulses.  A Keithley
 2015 addressed at once after that took nothing for one 1.5 s timeout in
-22 of 46 trials, at times leaving -420 or -410; in none of 40 with a
-pause of 50 ms or more, and in none of 48 with the 100 ms, half on
-each model.  The killed
-process leaves nothing stale in the adapter (the status request and both
-IN endpoints read empty), and untalking after each read did not help.
+22 of 46 trials, and in none of 88 with a pause of 50 ms or more.  The
+killed process leaves nothing stale in the adapter: the status request
+and both IN endpoints read empty.
 
 Several adapters.  An adapter with firmware has a USB serial-number
 string: the firmware's, 10 characters it takes from the adapter's EEPROM,
@@ -1100,13 +1082,9 @@ class Link:
         self.address = address
 
     def _unaddress(self) -> None:
-        """Untalk and unlisten, before the adapter lets go of ATN.  An
-        instrument left addressed to talk takes ATN going false as its
-        turn to talk: a Keithley 2015 with nothing to say queued -420,
-        "Query UNTERMINATED", at every close, and at times stopped taking
-        bus commands for a while.  A failure is logged at debug level
-        and is usual: a bus with no instrument takes no command, nor
-        does a 9914 in reset.  What follows resets the 9914 in any
+        """Untalk and unlisten, before the adapter lets go of ATN (the
+        module docstring's "Letting go of the bus").  A failure is
+        logged at debug level; what follows resets the 9914 in any
         case."""
         try:
             self.command(bytes([UNTALK, UNLISTEN]), deadline=_unaddress_deadline())
