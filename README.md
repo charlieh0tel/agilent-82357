@@ -5,8 +5,9 @@ Agilent/Keysight 82357A and 82357B USB/GPIB adapters, in user space on
 [pyusb](https://github.com/pyusb/pyusb): no kernel module, no
 linux-gpib.
 
-The docstrings are the reference: `highlevel.py` for the backend,
-`adapter.py` for the USB side and protocol.
+The docstrings are the reference, rendered at
+<https://charlieh0tel.github.io/agilent-82357/>: `highlevel` for the
+backend, `adapter` for the USB side and protocol.
 
 ## Install
 
@@ -126,6 +127,9 @@ uv sync
 uv run pre-commit install
 uv run ruff format --check && uv run ruff check && uv run mypy && uv run pytest
 ```
+
+`uv run --group docs pdoc -d markdown pyvisa_agilent82357` serves the
+reference locally.
 
 The tests run on a fake adapter and touch no USB device.  The fake,
 `pyvisa_agilent82357.testing`, also serves tests of code that uses the

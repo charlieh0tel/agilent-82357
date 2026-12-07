@@ -54,6 +54,9 @@ dev = [
     "pytest>=9.2.0",
     "ruff",
 ]
+docs = [
+    "pdoc>=16",
+]
 
 [tool.pytest.ini_options]
 # The scripts in tools are top-level modules, not part of the package.
