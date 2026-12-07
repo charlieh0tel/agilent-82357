@@ -13,7 +13,7 @@ its address XOR 1, which passes through to its own bus).  Unless told
 not to, `scan` then asks each that answered for its IEEE 488.2
 identification, `*IDN?`, which an instrument older than 488.2 may take
 as an error.  The adapter's USB side and protocol are adapter, whose
-docstring has the sources and what was tried on the adapters.
+docstring has the sources.
 """
 
 import argparse
