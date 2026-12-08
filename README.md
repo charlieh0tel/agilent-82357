@@ -5,6 +5,14 @@ Agilent/Keysight 82357A and 82357B USB/GPIB adapters, in user space on
 [pyusb](https://github.com/pyusb/pyusb): no kernel module, no
 linux-gpib.
 
+Agilent publishes no description of the adapters' USB protocol.  The
+backend is written from a disassembly of both adapters' firmware.
+[docs/agilent_82357_protocol.md](docs/agilent_82357_protocol.md)
+describes the firmware, its hardware and the protocol, each fact with
+its source (most often firmware addresses) and how sure it is;
+[tools/agilent_82357_listing.py](tools/agilent_82357_listing.py) prints
+the annotated disassembly (needs `dis51`).
+
 The docstrings are the reference, rendered at
 <https://charlieh0tel.github.io/agilent-82357/>: `highlevel` for the
 backend, `adapter` for the USB side and protocol.
@@ -81,7 +89,8 @@ The firmware belongs to the adapters' maker, not this project.  The
 package includes the images from Agilent's Windows driver 14.2.10005.0,
 `82357a.hex` and `82357b.hex`; their
 [NOTICE](src/pyvisa_agilent82357/firmware/NOTICE) gives the source and
-checksums.
+checksums.  The adapters' guides are in
+[third_party/keysight/](third_party/keysight/), outside the package.
 
 ## Tried
 
@@ -110,15 +119,6 @@ checksums.
   closes, or adapters are listed.  Concurrent queries to one instrument
   need the caller's own lock.
 - One process per adapter.
-
-## Protocol
-
-Agilent publishes no description of the USB protocol.
-[docs/agilent_82357_protocol.md](docs/agilent_82357_protocol.md)
-describes it as read from the firmware;
-[tools/agilent_82357_listing.py](tools/agilent_82357_listing.py) prints
-an annotated disassembly (needs `dis51`).  The adapters' guides are in
-[third_party/keysight/](third_party/keysight/), outside the package.
 
 ## Development
 
