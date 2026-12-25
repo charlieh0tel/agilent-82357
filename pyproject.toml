@@ -39,7 +39,7 @@ Issues = "https://github.com/charlieh0tel/agilent-82357/issues"
 agilent_82357 = "pyvisa_agilent82357.cli:main"
 
 [build-system]
-requires = ["uv_build>=0.13.2,<0.14"]
+requires = ["uv_build>=0.13.2,<0.15"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
